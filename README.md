@@ -24,9 +24,12 @@ Several Tavily providers for DSH exist. This one is built around a single idea:
 
 ## Install
 
-Requires Node `^22.19 || >=24`, and a harness that provides `@deepseek-ai/dsh-web` and
-`@deepseek-ai/dsh-credentials` at `^0.1.5-rc.2` — both are declared as peer dependencies,
-so an older harness fails the install rather than loading a plugin it cannot run.
+Requires Node `^22.19 || >=24`, and a harness that provides `@deepseek-ai/dsh-web`,
+`@deepseek-ai/dsh-credentials`, `@deepseek-ai/dsh-web-search-deepseek` and
+`@deepseek-ai/dsh-timeout` at `^0.1.5-rc.2` — all four are declared as peer dependencies. A peer
+*mismatch* is a warning, not a failure: pnpm 12 reports unmet peers and installs anyway, and what an
+older harness then gets is an ESM link error at load, because this plugin imports symbols those
+packages must already export. Keep the harness and the plugin on the same release line.
 
 ### From npm (recommended)
 
@@ -72,6 +75,21 @@ profile, where the peers resolve correctly. `npm install` in a checkout is only 
 test suite; it pulls its *own* copies of the host packages, which is fine for the stubbed tests
 and wrong for loading into a harness.
 
+**Re-packing to the same version is not enough to upgrade.** `dsh plugin add <tarball>` records the
+tarball's integrity in the profile lockfile, so replacing the file at the same path and version leaves
+pnpm reusing the cached contents — the install reports success and nothing changes. Remove and re-add
+(`dsh plugin --profile web remove <name>` then `add <tarball>`), or bump the version so the spec
+differs. `--force` does not get past this.
+
+**After an update: restart the harness, then get a clean page load in the browser.** The settings
+page is served with no cache headers, and it embeds the client-module manifest (which card the
+browser loads and from which revisioned URL). A browser — Safari in particular — may keep serving
+the pre-update page, whose bundle URLs the restarted harness answers with 404, so the card
+silently fails to register while everything else (search, the status line) keeps working.
+Restarting the harness alone is not enough: hard-refresh (Safari: `Cmd+Option+R`, not
+`Cmd+Shift+R`), clear the site's data, or open the GUI in a private/incognito window once to
+guarantee a clean load.
+
 ### Manually, by relative path
 
 If you would rather not install a package, copy this directory to
@@ -103,7 +121,7 @@ match wins:
 
 1. A literal `apiKey` in this plugin's config (avoid; it lands in a config file).
 2. `TAVILY_API_KEY` (or your `apiKeyEnv`) in the harness's credential store,
-   `~/.dsh/.credentials.yaml`:
+   `~/.dsh/.credentials.yaml` — written either by the card's **API key** field or by hand:
 
    ```yaml
    version: 1
@@ -126,18 +144,29 @@ refuses, this provider falls back to your key and tells you.
 | `baseURL` | `https://api.tavily.com` | API base; `/search` is appended. |
 | `searchDepth` | `basic` | Tavily `search_depth`. `advanced` costs more. |
 | `maxResults` | `5` | Result bound when the caller sets none. |
+| `topic` | `general` | Tavily `topic`: `general` or `news`. `news` searches the news index. |
+| `days` | `3` | With `topic: news`, how many days back the news search reaches (1–365). Ignored for `general`. |
+| `includeDomains` | `[]` | Only results from these domains. Sent only when non-empty. |
+| `excludeDomains` | `[]` | Drop results from these domains. Sent only when non-empty. |
+| `snippetChars` | `1200` | Bound on one source's snippet; a longer one is cut and marked with `…`. `0` keeps Tavily's text as-is. |
+| `allowCustomBaseURL` | `false` | Whether `baseURL` may point somewhere other than the official endpoint. See [The official endpoint is locked](#the-official-endpoint-is-locked-by-default). |
+| `searchTimeoutMs` | `12000` | How long one search may take before this plugin gives up and throws `WEB_SEARCH_TIMEOUT`. The seam has no deadline of its own, so without this a slow upstream can hold a turn open. Armed through `@deepseek-ai/dsh-timeout`, the same deadline primitive the shipped fetch provider uses, so a timeout is classified from its abort reason rather than inferred. The probe spends the same budget. |
 | `includeAnswer` | `false` | Ask Tavily for an LLM-written answer as well. |
 | `provider` | `tavily` | Which backend answers `web_search`: `tavily` or `deepseek-official` — see [Switching providers](#switching-providers). |
 | `mode` | `keyless-first` | Credential strategy — see below. |
 | `keylessCooldownMinutes` | `10` | How long a refused keyless tier is skipped. `0` disables the cooldown. |
+| `cacheTtlSeconds` | `300` | How long a successful search is kept for a repeat of the same query (up to 100 entries, LRU, in memory). `0` disables the cache. See [Request behavior](#request-behavior). |
 | `language` | `auto` | Copy language for this plugin alone. `auto` follows the harness preference — see [Language](#language). |
 
-`provider`, `mode`, `keylessCooldownMinutes` and `language` are also editable at runtime from
-**Settings → Plugins → Plugin configuration**. This package ships a browser half that contributes the card for its
+`provider`, `mode`, `keylessCooldownMinutes`, `language`, `searchDepth`, `maxResults`,
+`searchTimeoutMs`, `snippetChars`, `includeAnswer` and `baseURL` are also editable at runtime from
+**Settings → Plugins → Plugin configuration**, which also carries a **Test connection** button — see
+[Testing the connection](#testing-the-connection). This package ships a browser half that contributes the card for its
 `dsh-tavily` namespace — registering a namespace on the Host is not enough on its
 own, because that page renders only the namespaces a card claims. A change there takes effect on
-the next search, and the profile patch remains the base value a reset returns to. The other keys
-are file-only.
+the next search, and the profile patch remains the base value a reset returns to. The remaining
+keys — `apiKey`, `apiKeyEnv`, `topic`, `days`, `includeDomains`, `excludeDomains` and
+`cacheTtlSeconds` — are file-only.
 
 ## Modes
 
@@ -212,6 +241,26 @@ Choosing a language in **Settings → General → Language** persists it and clo
 Nothing else can: the browser's language list never leaves the client, and the client
 deliberately does not write a browser-derived guess into the durable settings document.
 
+## Error classification
+
+A failed search throws a `WebError` whose `code` tells you what to do, instead
+of one generic `WEB_PROVIDER_ERROR`:
+
+| Code | When | What to do |
+| --- | --- | --- |
+| `WEB_SEARCH_QUOTA_EXCEEDED` | HTTP 432/433 on the key tier | Top up the key or check its plan |
+| `WEB_SEARCH_RATE_LIMITED` | HTTP 429 on either tier | Wait a bit and retry |
+| `WEB_SEARCH_INVALID_KEY` | HTTP 401/403 on the key tier | Check that the key is correct and valid |
+| `WEB_SEARCH_KEYLESS_REFUSED` | the keyless tier refuses (401/403/432/433) | Set an API key to keep searching |
+| `WEB_SEARCH_UPSTREAM_ERROR` | HTTP 5xx | Tavily is down for a moment; retry later |
+| `WEB_SEARCH_UNREACHABLE` | the request never reached Tavily | Check the network or endpoint settings |
+| `WEB_SEARCH_TIMEOUT` | no answer within `searchTimeoutMs` | Lower `maxResults`, or raise the budget |
+| `WEB_SEARCH_CREDENTIAL_MISSING` | the mode needs a key and none resolved | Provide the credential (see Credentials) |
+| `WEB_PROVIDER_ERROR` | anything else (e.g. a 400, an unparseable body, or one over the size bound) | Read the message; it carries Tavily's detail |
+
+The message itself ends with the matching action, in the interface language,
+so the operator does not have to map codes by hand.
+
 ## Switching providers
 
 **Settings → Plugins → Plugin configuration → Tavily web search** carries a **Search
@@ -233,6 +282,62 @@ The one thing the built-in selection does not carry over is its settings card. T
 provider's endpoint and model stay on their defaults, with `DEEPSEEK_SEARCH_BASE_URL` as the
 override, and its key is read from `DEEPSEEK_API_KEY` in the credential store or the
 environment.
+
+## Testing the connection
+
+**Settings → Plugins → Plugin configuration → Tavily web search → Test connection** calls the
+credential tiers and reports each one separately, so "the keyless tier still works" and "my key is
+valid" stop being the same unanswered question:
+
+| Row | What a passing row means |
+| --- | --- |
+| **Keyless tier** | Tavily answered without any key |
+| **Your API key** | Tavily answered with the key the credential ref resolved |
+
+The test uses the values currently on screen, saved or not, so a mode can be tried before it is
+saved. Editing **Search provider** or **Credential mode** clears a result, because it no longer
+describes what is selected; changing the language or the cooldown, or collapsing the card, does not.
+
+- A tier the mode never uses reads **Not tested** and is not called: `keyless-only` does not spend a
+  keyed request, and `key-only` does not touch the keyless tier.
+- **The probe is a real call, not a dry run.** Each row asks Tavily for a single result. When the
+  keyless tier refuses, that refusal starts the cooldown exactly as a real search would, and the
+  result says so — you can see the fallback working before you rely on it. A tier already cooling
+  down is reported as such rather than hit again.
+- Selecting the built-in backend tests **that** backend instead: one row, and it costs a whole model
+  turn, because DeepSeek exposes no dedicated search endpoint. A missing `DEEPSEEK_API_KEY` is
+  reported without making that call at all.
+- The button exists only where the deployment mounts the web `/api` bridge. A profile without one —
+  a headless composition — shows "This deployment has no test channel." and still searches normally.
+
+The key never travels from the browser: the card posts `provider`, `mode` and the cooldown, and the
+Host reads the credential itself. The route sits behind the harness's own Host/Origin fence and
+browser authentication, because it is registered on the `/api` bridge rather than beside it.
+
+## Tier status at a glance
+
+The card's header carries a line about the credential tiers, readable without expanding it — and,
+since 0.5.0, a second, quiet line with this instance's local usage count:
+
+| What it says | When |
+| --- | --- |
+| **Keyless is cooling down (~N min left)** | A search or a test was refused by the keyless tier, so that tier is being skipped |
+| **Keyless is ready; your key is configured** / **…no key configured** | The ordinary state, with or without a stored key |
+| **This mode never uses the keyless tier** | `mode: key-only`, where a cooldown would not affect the next search |
+| **Built-in backend: key configured** / **…no key configured** | The built-in backend is selected |
+
+Reading it costs nothing: it is a local read of this plugin's own state with **no upstream request**,
+so opening the settings page spends no keyless call and no credit. It is re-read when the card first
+renders, when you expand it, after a save, and after a test.
+
+**There is no "remaining quota" number.** Tavily publishes no keyless limit and offers no endpoint
+for one, so the tier line can only say whether the tier is cooling down. What the usage line adds
+is the count this instance has actually spent: how many searches it served, how many of those came
+from the cache, how many times the keyless tier refused, and how many calls each tier made — since
+startup, because the counters are in memory and a restart is a fresh instance. Per-key usage and
+balance belong to the key-pool plugins, which need a key and a call to Tavily's `/usage` to show
+them. The cooldown and the counters live in memory together: restart the harness and the tier line
+reads *ready* while the usage line starts at zero, which is exactly what the next search will do.
 
 ## How the switch is wired
 
@@ -258,6 +363,59 @@ The patch also restates `fetchProvider: http`, because a patch replaces the targ
 Your own `cordis.patch.yml` is applied after every bundle layer, so you can still override any
 of these rows — but you must restate the whole config to do so.
 
+## The official endpoint is locked by default
+
+`baseURL` decides where your key is sent, so a stray value there is not a routing preference — it is
+a credential leaving the machine. Unless `allowCustomBaseURL: true` is set, any `baseURL` other than
+the official endpoint (compared ignoring case and a trailing slash) is refused by `search`, by the
+test button and by the status read, **before any request is built**. The error names the switch to
+set, and the card shows it when the test fails.
+
+The lock is a guard against misconfiguration, not a sandbox: it does not resolve DNS, follow
+redirects or vet certificates, and `allowCustomBaseURL: true` is a deliberate decision that the
+endpoint is yours.
+
+## Request behavior
+
+A few guards shape how this plugin talks to Tavily, all on by default:
+
+- **The request follows the settings.** Every search carries `topic` (default `general`); a
+  `topic: news` search adds `days` (default 3); `includeDomains` and `excludeDomains` are sent only
+  when non-empty. The defaults keep the request body byte-identical to the older versions, and all
+  of the parameters are part of the cache key, so a changed parameter is a different entry, not a
+  stale answer.
+- **Usage is counted locally.** The provider counts every search, cache hit, keyless refusal and
+  per-tier request since it started, and the settings card shows the count as a second, quiet line
+  in its header. It is pure local state: reading it costs no upstream request, and a restart
+  resets it — the card's line says "since startup" on purpose.
+- **One search is one request — unless the 429 says to wait.** When Tavily answers `429` with a
+  `Retry-After` header, this plugin waits that long (capped at 5 s, inside the search's own
+  deadline) and retries the same tier once. A 429 without a stated wait, and every 432/433 (a
+  quota answer), fail immediately: waiting would not change the answer.
+- **At most four requests in flight.** One plugin instance never has more than four upstream
+  requests running at once; a fifth waits for a slot, bounded by the search deadline. This is what
+  keeps a composition with many parallel searches from meeting Tavily's per-key limit on its own.
+  The test button shares the same cap.
+- **The body is bounded.** A response over 1 MiB is dropped with a message that names the bound,
+  rather than parsed into a turn.
+- **Results are cached in memory.** A successful search is kept for `cacheTtlSeconds` (default
+  5 minutes, up to 100 entries, least-recently-used first). A repeat of the same query with the
+  same effective parameters is served from the cache: no keyless call, no credit, no latency, and
+  a `debug` line in the log. The credential tier is not part of the key — both tiers ask the same
+  API for the same parameters. The test button is never served from the cache, because it is a
+  health check; and the cache is in memory only, so a restart is a cold cache, which is what the
+  next search will do anyway.
+- **Result URLs are cleaned.** Fragments and tracking parameters (`utm_*`, `gclid`, `fbclid`,
+  `msclkid`, and friends) are removed, and two sources are compared by the cleaned URL — so the
+  utm variants of one article take up one result slot, not several. Functional parameters survive.
+- **Failure bodies are screened.** Before a failed response's text reaches an error message — and
+  with it the transcript — key-shaped values (`tvly-…`, `Bearer …`, `api_key: …`) are masked, and
+  a message never shows a URL's userinfo.
+- **The result text is marked as data.** Every piece of Tavily-sourced text in a result — title,
+  snippet, and the optional answer — is wrapped in `<untrusted-web-content>…</untrusted-web-content>`,
+  so a model reads it as content, not instructions. The plugin's own notices (the fallback and
+  cooldown lines) stay outside the boundary.
+
 ## Caveats
 
 - **The shipped DeepSeek search provider starts switched off, and its settings card stays
@@ -270,8 +428,17 @@ of these rows — but you must restate the whole config to do so.
   [Tavily on keyless](https://www.tavily.com/blog/What-keyless-search-really-means-for-your-data).
   Set `mode: key-first` if you would rather always use your own account.
 - **The card covers `provider`, `language`, `mode` and the cooldown.** The remaining keys —
-  `apiKey`, `apiKeyEnv`, `baseURL`, `searchDepth`, `maxResults` and `includeAnswer` — are set
-  in the profile patch or the settings document, and there is no "test this key" button.
+  `apiKey`, `apiKeyEnv`, `baseURL`, `searchDepth`, `maxResults`, `searchTimeoutMs` and
+  `includeAnswer` — are set
+  in the profile patch or the settings document. The card's **API key** field writes the credential
+  store through the harness's own credentials facade — the same one its Models settings page uses —
+  and the store never hands the value back, so the field is write-only by construction.
+- **A failure now says what went wrong, not only which status came back.** A `429` reads as
+  `rate limited`, a keyed `401`/`403` as `the key was rejected`, and a keyless one as
+  `the keyless tier refused it` — the same words the card's test button uses, in the harness's
+  language. Every failure carries the typed code of the [Error classification](#error-classification)
+  table, so a caller can switch on the condition — a quota answer, a rate limit, a rejected key —
+  instead of parsing prose.
 - **Traditional Chinese is a language pack, not a build of `zh`.** The harness reads bare
   `zh` as Simplified, so 繁體 lives at `zh-Hant`. It shows up in the language list as an
   extra entry rather than as a variant of 中文, and a Traditional reader has to pick it
@@ -286,7 +453,18 @@ node test/provider.test.mjs                          # the Host half only
 node test/client.test.mjs                            # the browser half only
 TAVILY_LIVE_TEST=1 node test/provider.test.mjs       # + a live keyless call
 TAVILY_LIVE_TEST=1 TAVILY_API_KEY=tvly-... node test/provider.test.mjs
+npm run test:bridge                                  # register on a harness's real /api bridge
+TAVILY_LIVE_TEST=1 node test/bridge.test.mjs         # + a live call dispatched through it
 ```
+
+`test/bridge.test.mjs` is the one suite that does not stub the Host. It loads the real
+`@deepseek-ai/dsh-client-connection` and `cordis`, lets `apply()` register the probe route the way a
+running profile does, and dispatches through the bridge's own handler table — so the route grammar,
+the duplicate-path contract, the inherited Host/Origin fence and the fall-through to 404 are checked
+against the implementation that will actually run them. Those packages are not dependencies here, so
+it resolves them from an install (`DSH_BRIDGE_ROOT`, a profile's `node_modules`, or the global `dsh`)
+and **exits 0 with a notice when it cannot** — a skip is not a pass. It is deliberately outside
+`npm test` for that reason.
 
 The offline assertions stub `fetch`; the live ones are opt-in. The plugin imports its
 `@deepseek-ai/*` peers as bare specifiers, so run the tests where those resolve — for
