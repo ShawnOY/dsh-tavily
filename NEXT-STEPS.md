@@ -1,5 +1,11 @@
 # dsh-tavily-keyless — 待辦交接
 
+> **2026-09-25 註**：本文件描述的是 0.1.5 時代的工作狀態。plugin 已遷移到
+> DSH 0.3.0-rc.4（0.6.0）：設定卡片從 `settings.plugin.item` slot 的舊 namespace
+> 卡片，改為 `plugins.row.config` 的 row-config 卡片（key
+> `@0x427567/dsh-tavily#web-search-tavily`），Host 端不再註冊 settings namespace。
+> 涉及 UI 挂载点的條目以 README.md 與 `client.js` 為準。
+
 三個獨立的收尾工作，**互不依賴**，可以分開做、分開驗收。難度由低到高：工作 1 是一行改動，工作 3 幾乎只是跑流程。
 
 ---
@@ -153,7 +159,7 @@ npm view dsh-tavily-keyless version    # 預期 404 / E404
 
 1. **`dsh plugin add <本地目錄>` 對本 plugin 是壞的。** pnpm 把目錄依賴裝成 symlink，而 **Node 會把 symlink 解析成真實路徑**，所以 checkout 在 harness home 之外時，plugin 的 `@deepseek-ai/*` import 會往上找 checkout 自己的 `node_modules`（或什麼都找不到），開機失敗於 `Cannot find package '@deepseek-ai/schemastery'`。正確做法是 `github:` 或 npm 安裝（pnpm 會把套件放進 profile 內的真實目錄），本機開發則用 `npm pack` 裝 tarball。README 已寫明。
 
-2. **註冊 settings namespace 不等於 UI 會顯示。** `Settings → Plugins → 插件配置` 這一頁渲染的是兩個 ledger 的交集：**Host 提供的 namespace** 與**註冊進 `settings.plugin.item` slot 的卡片**。沒有卡片認領的 namespace 什麼都不會顯示。本專案的 `client.js` 就是那個認領者。
+2. **（0.3.0-rc.4 起已改）UI 挂载點是 row-config slot。** 舊版靠 `settings.plugin.item` slot 認領 Host namespace；0.3.0-rc.4 起，卡片改認領 `plugins.row.config`（key `<package>#<row id>`），row 的 config 由 settings 服務以 volatile 欄位投影成 live form（`ctx.configForms.get('<row id>')`），并用 `configForms.whileServed([...])` 決定何時挂载。沒有卡片認領的 row 不會出現 configure 按鈕。本專案的 `client.js` 就是那個認領者。
 
 3. **locale namespace 撞名是靜默失敗。** 錯誤長這樣：`locale namespace "X" already has locale "zh"`。恐怖的是 **server log 完全乾淨、頁面照常載入，只有那個 UI 功能默默消失**，錯誤只存在於瀏覽器 banner。本專案用套件專屬的 `web-search-tavily-keyless`，撞名機率極低，但若卡片沒出現，**先看瀏覽器 console，不是 server log**。
 

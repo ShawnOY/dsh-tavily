@@ -1,20 +1,23 @@
 /**
- * Browser half: the card this plugin contributes to Settings → Plugins →
- * Plugin configuration.
+ * Browser half: the settings card this plugin contributes to its own row in
+ * Plugin Manager.
  *
- * Registering a settings namespace on the Host is not enough to appear in that
- * page. The tab renders the intersection of two ledgers — the namespaces the
- * Host serves and the cards registered into `settings.plugin.item` — so a
- * namespace no card claims renders nothing. This file is that claim.
+ * The row’s `Config` schema is projected by the settings service into a live
+ * form served under the row id (`web-search-tavily`). This file claims that
+ * form’s place on the row by registering into the `plugins.row.config` slot
+ * under the key `<package name>#<row id>`; the owner draws the row’s title and
+ * description, and the card renders a one-line summary and the full settings
+ * page.
  *
  * It is a prebuilt browser bundle in the shape the client module system serves:
- * a `__ModuleLoader__.load` factory that receives the host's `require` and
+ * a `__ModuleLoader__.load` factory that receives the host’s `require` and
  * exports `apply` plus the client-side `inject` list. There is no build step;
  * the file is served as written.
  *
- * Edits go through `ctx.settingsScope.bind({ namespace })`, the same service the
- * shipped cards use, so a save lands in the settings document with the same
- * revision/recovery semantics as any built-in preference.
+ * Edits go through the `configForms` service’s `ConfigForm` for the row’s
+ * namespace, so a save lands in the settings document with the same
+ * revision/recovery semantics as any built-in preference, and — every field
+ * being volatile — reaches the Host’s next search without a remount.
  *
  * The card is trilingual: `zh` (Simplified, the harness's own Chinese), `zh-Hant`
  * (Traditional) and `en`. The two Chinese packs are separate catalog entries
@@ -32,8 +35,14 @@ window.__ModuleLoader__.load({
 		const react = require('react');
 		const { jsx, jsxs } = require('react/jsx-runtime');
 
-		/** Must match the namespace the Node half registers. */
+		/** Locale namespace this card registers its dictionaries under. */
 		const NAMESPACE = 'dsh-tavily';
+		/** This package’s name; the row-config slot key is prefixed with it. */
+		const BUNDLE_NAME = '@0x427567/dsh-tavily';
+		/** The plugin row this card configures; also its settings namespace. */
+		const ROW_NAMESPACE = 'web-search-tavily';
+		/** The keyed `plugins.row.config` slot key this card claims. */
+		const ROW_CONFIG_KEY = `${BUNDLE_NAME}#${ROW_NAMESPACE}`;
 		const MODES = ['keyless-first', 'key-first', 'keyless-only', 'key-only'];
 		const PROVIDERS = ['tavily', 'deepseek-official'];
 		const DEPTHS = ['basic', 'advanced'];
@@ -51,13 +60,12 @@ window.__ModuleLoader__.load({
 		const DEFAULT_BASE_URL = 'https://api.tavily.com';
 
 		const CSS = [
-			'.tk_card{list-style:none;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-3)}',
-			'.tk_head{width:100%;appearance:none;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer;display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:12px}',
-			'.tk_head:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}',
-			'.tk_text{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}',
+			'.tk_card{border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-3);padding:4px 16px 8px}',
+			'.tk_summary{display:flex;align-items:baseline;gap:8px;min-width:0}',
 			'.tk_name{font-size:15px;font-weight:600;line-height:1.4;color:var(--dsw-alias-label-primary)}',
 			'.tk_desc{font-size:13px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}',
-			'.tk_body{border-top:1px solid var(--dsw-alias-border-l2);margin:0 16px;padding-bottom:8px}',
+			'.tk_statusBlock{display:flex;flex-direction:column;gap:2px;padding:10px 0;border-bottom:1px solid var(--dsw-alias-border-l2)}',
+			'.tk_body{padding-bottom:8px}',
 			'.tk_field{display:flex;flex-direction:column;gap:6px;padding:12px 0}',
 			'.tk_field+.tk_field{border-top:1px solid var(--dsw-alias-border-l2)}',
 			'.tk_label{font-size:13px;font-weight:500;line-height:1.5;color:var(--dsw-alias-label-primary)}',
@@ -103,19 +111,20 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Build the card component bound to one settings scope.
-		 * @param scope - the bound `dsh-tavily` settings scope.
+		 * Build the card component bound to the row’s settings form.
+		 * @param form - the `ConfigForm` the `configForms` service serves for the
+		 * row’s namespace (`web-search-tavily`); the card reads and writes through
+		 * its `getSnapshot`/`subscribe`/`set`/`unset` API.
 		 * @param remote - the client remote facade, whose `credentials` namespace is the
 		 * only way this card may touch a key. Absent in a deployment without it, and the
 		 * credential field then simply does not render.
 		 * @returns the React component the slot renders.
 		 */
-		function createCard(scope, remote) {
+		function createCard(form, remote) {
 			return function TavilyKeylessCard(props) {
 				const { t } = props;
-				const [snapshot, setSnapshot] = react.useState(() => scope.getSnapshot());
+				const [snapshot, setSnapshot] = react.useState(() => form.getSnapshot());
 				const [edits, setEdits] = react.useState({});
-				const [open, setOpen] = react.useState(false);
 				const [saving, setSaving] = react.useState(false);
 				const [failed, setFailed] = react.useState(false);
 				/** `null`, `{ unavailable: true }`, `{ failed: true, detail? }`, or `{ report }`. */
@@ -130,7 +139,7 @@ window.__ModuleLoader__.load({
 				const [credentialFailed, setCredentialFailed] = react.useState(false);
 				const credentials = remote !== undefined && remote !== null ? remote.credentials : undefined;
 
-				react.useEffect(() => scope.subscribe(() => setSnapshot(scope.getSnapshot())), []);
+				react.useEffect(() => form.subscribe(() => setSnapshot(form.getSnapshot())), []);
 
 				// `auto` follows the harness-wide language through the shell's `t`; any
 				// other value renders this card — and the notices the Host writes — from
@@ -141,16 +150,25 @@ window.__ModuleLoader__.load({
 					dict === undefined ? (key, fallback) => (t ? t(key) : fallback) : (key, fallback) => (typeof dict[key] === 'string' ? dict[key] : fallback);
 
 				const title = jsx('span', { className: 'tk_name', children: copy('title', 'Tavily web search (keyless first)') });
-				if (snapshot.status !== 'ready') {
-					return jsx('li', {
+				if (props.view === 'summary') {
+					return jsxs('div', {
+						className: 'tk_summary',
+						children: [
+							title,
+							jsx('span', { className: 'tk_desc', children: copy('description', 'Search the web through Tavily. Works with no API key — your key is used only when the keyless tier refuses.') })
+						]
+					});
+				}
+				if (snapshot.status === 'loading') {
+					return jsx('div', {
 						className: 'tk_card',
-						children: jsx('div', {
-							className: 'tk_head',
-							children: jsxs('span', {
-								className: 'tk_text',
-								children: [title, jsx('span', { className: 'tk_desc', children: copy('unavailable', 'This deployment does not expose these settings.') })]
-							})
-						})
+						children: jsx('p', { className: 'tk_hint', children: copy('loading', 'Loading settings…') })
+					});
+				}
+				if (snapshot.status !== 'ready') {
+					return jsx('div', {
+						className: 'tk_card',
+						children: jsx('p', { className: 'tk_desc', children: copy('unavailable', 'This deployment does not expose these settings.') })
 					});
 				}
 
@@ -159,6 +177,8 @@ window.__ModuleLoader__.load({
 				const value = { ...snapshot.value, ...edits };
 				const base = snapshot.base !== undefined && snapshot.base !== null ? snapshot.base : {};
 				const dirty = Object.keys(edits).length > 0;
+				/** The form reports whether this deployment accepts writes. */
+				const writable = snapshot.writable !== false;
 				const credentialDirty = draftKey.length > 0 || clearKey;
 				const blocked = (!dirty && !credentialDirty) || saving;
 
@@ -183,8 +203,8 @@ window.__ModuleLoader__.load({
 						for (const field of Object.keys(edits)) {
 							// Matching the composition entry means "no override", which is an
 							// unset — that keeps a reset returning to the profile's value.
-							if (edits[field] === base[field]) await scope.unset(field);
-							else await scope.set(field, edits[field]);
+							if (edits[field] === base[field]) await form.unset(field);
+							else await form.set(field, edits[field]);
 						}
 						setEdits({});
 						// The key goes straight to the credential store through the host's
@@ -366,29 +386,18 @@ window.__ModuleLoader__.load({
 					});
 				};
 
-				return jsxs('li', {
+				const status = statusLine();
+				const usage = usageLine();
+				return jsxs('div', {
 					className: 'tk_card',
 					children: [
-						jsx('button', {
-							type: 'button',
-							className: 'tk_head',
-							'aria-expanded': open,
-							onClick: () => {
-								if (!open) void refreshStatus();
-								setOpen(!open);
-							},
-							children: jsxs('span', {
-								className: 'tk_text',
-								children: [
-									title,
-									jsx('span', { className: 'tk_desc', children: copy('description', 'Search the web through Tavily. Works with no API key — your key is used only when the keyless tier refuses.') }),
-									statusLine(),
-									usageLine()
-								]
-							})
-						}),
-						open
+						status !== null || usage !== null
 							? jsxs('div', {
+								className: 'tk_statusBlock',
+								children: [status, usage]
+							})
+							: null,
+						jsxs('div', {
 									className: 'tk_body',
 									children: [
 										jsxs('div', {
@@ -632,6 +641,7 @@ window.__ModuleLoader__.load({
 												}),
 												dirty ? jsx('span', { className: 'tk_pending', children: copy('unsaved', 'Unsaved') }) : null,
 												failed ? jsx('span', { className: 'tk_failed', children: copy('saveFailed', 'Save failed; your edits are kept.') }) : null,
+												!writable ? jsx('span', { className: 'tk_hint', children: copy('readOnly', 'This deployment does not allow changing these settings.') }) : null,
 												jsx('button', {
 													type: 'button',
 													className: 'tk_btn tk_discard',
@@ -645,7 +655,7 @@ window.__ModuleLoader__.load({
 												jsx('button', {
 													type: 'button',
 													className: 'tk_btn tk_save',
-													disabled: blocked,
+													disabled: blocked || !writable,
 													onClick: save,
 													children: saving ? copy('saving', 'Saving…') : copy('save', 'Save')
 												})
@@ -653,7 +663,6 @@ window.__ModuleLoader__.load({
 										})
 									]
 								})
-							: null
 					]
 				});
 			};
@@ -740,7 +749,9 @@ window.__ModuleLoader__.load({
 			statusReadyKeyMissing: 'Keyless is ready; no key configured',
 			statusKeylessUnused: 'This mode never uses the keyless tier',
 			statusBuiltinSet: 'Built-in backend: key configured',
-			statusBuiltinMissing: 'Built-in backend: no key configured'
+			statusBuiltinMissing: 'Built-in backend: no key configured',
+			loading: 'Loading settings…',
+			readOnly: 'This deployment does not allow changing these settings.'
 		};
 		/**
 		 * Simplified Chinese. This is the harness's own `zh`, so the card matches the
@@ -827,7 +838,9 @@ window.__ModuleLoader__.load({
 			statusReadyKeyMissing: '免密钥就绪；未设置密钥',
 			statusKeylessUnused: '这个模式不使用免密钥层',
 			statusBuiltinSet: '内置后端：已设置密钥',
-			statusBuiltinMissing: '内置后端：未设置密钥'
+			statusBuiltinMissing: '内置后端：未设置密钥',
+			loading: '正在载入设置…',
+			readOnly: '这个部署不允许更改这些设置。'
 		};
 		/** Traditional Chinese, offered as its own language pack rather than folded into `zh`. */
 		const zhHant = {
@@ -911,7 +924,9 @@ window.__ModuleLoader__.load({
 			statusReadyKeyMissing: '免金鑰就緒；未設定金鑰',
 			statusKeylessUnused: '這個模式不使用免金鑰層',
 			statusBuiltinSet: '內建後端：已設定金鑰',
-			statusBuiltinMissing: '內建後端：未設定金鑰'
+			statusBuiltinMissing: '內建後端：未設定金鑰',
+			loading: '正在載入設定…',
+			readOnly: '這個部署不允許變更這些設定。'
 		};
 
 		/**
@@ -945,23 +960,28 @@ window.__ModuleLoader__.load({
 		];
 
 		/** Client-side services this card needs before it can register. */
-		const inject = ['slots', 'locale', 'settingsScope'];
+		const inject = ['slots', 'locale', 'remote', 'remote.credentials', 'configForms'];
 
 		function apply(ctx) {
 			ctx.effect(() => injectCss(), 'dsh-tavily card css');
 			ctx.effect(() => ctx.locale.register(NAMESPACE, { en, zh, 'zh-Hant': zhHant }), 'dsh-tavily locale');
 			ctx.effect(() => ctx.locale.addLanguage(TRADITIONAL_PACK), 'dsh-tavily language pack');
-			const scope = ctx.settingsScope.bind({ namespace: NAMESPACE });
-			ctx.slots.inject('settings.plugin.item', () =>
-				ctx.slots.register(
-					{
-						name: 'settings.plugin.item',
-						key: NAMESPACE,
-						locale: NAMESPACE
-					},
-					createCard(scope, typeof ctx.get === 'function' ? ctx.get('remote') : undefined)
+			const remote = typeof ctx.get === 'function' ? ctx.get('remote') : undefined;
+			// The row's form is served under the row id; claim its place on the row
+			// through the keyed slot, and read the form once the namespace is served.
+			ctx.effect(() => ctx.configForms.whileServed([ROW_NAMESPACE], () =>
+				ctx.slots.inject('plugins.row.config', () =>
+					ctx.slots.register(
+						{
+							name: 'plugins.row.config',
+							key: ROW_CONFIG_KEY,
+							priority: 30,
+							locale: NAMESPACE
+						},
+						createCard(ctx.configForms.get(ROW_NAMESPACE), remote)
+					)
 				)
-			);
+			), 'dsh-tavily settings card');
 		}
 
 		exports.apply = apply;

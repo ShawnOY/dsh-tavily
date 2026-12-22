@@ -1,0 +1,6 @@
+{
+	"meta": {
+		"title": "Tavily 网页搜索",
+		"description": "为 Web 工具的 web_search 通过 Tavily 搜索网页。免密钥优先：搜索无需 API 密钥即可运行；只有在免密钥服务拒绝请求时才会改用你的 Tavily 密钥，该服务随后进入冷却，回退应答时会在对话中明确提示。内置的 DeepSeek 搜索后端可作为备选服务。"
+	}
+}

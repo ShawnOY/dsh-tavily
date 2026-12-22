@@ -1,18 +1,22 @@
 {
   "name": "@0x427567/dsh-tavily",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "client.js",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
   ],
   "scripts": {
     "test": "node test/provider.test.mjs && node test/client.test.mjs",
@@ -21,7 +25,8 @@
   "description": "Tavily-backed search provider for the DeepSeek Harness web seam (ctx.web): keyless-first credentials, a cooldown after the keyless tier refuses, and a user-visible notice when it falls back to the key.",
   "license": "MIT",
   "engines": {
-    "node": "^22.19 || >=24"
+    "node": "^22.19 || >=24",
+    "dsh": "^0.3.0-rc.4"
   },
   "repository": {
     "type": "git",
@@ -47,17 +52,23 @@
     "@deepseek-ai/schemastery": "^3.18.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-credentials": "^0.1.5-rc.2",
-    "@deepseek-ai/dsh-timeout": "^0.1.5-rc.2",
-    "@deepseek-ai/dsh-web": "^0.1.5-rc.2",
-    "@deepseek-ai/dsh-web-search-deepseek": "^0.1.5-rc.2"
+    "@deepseek-ai/dsh-credentials": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-timeout": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-web": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-web-search-deepseek": "^0.3.0-rc.4"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "platform": "web"
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
     }
   }
 }

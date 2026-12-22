@@ -1,0 +1,6 @@
+{
+	"meta": {
+		"title": "Tavily web search",
+		"description": "Searches the web through Tavily for the Web tool's web_search. Works keyless first: searches run without an API key, and your Tavily key is used only after the keyless tier refuses, with a cooldown on that tier and a visible notice when the fallback answers. The built-in DeepSeek search backend is available as an alternative provider."
+	}
+}

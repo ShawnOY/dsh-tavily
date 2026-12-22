@@ -24,12 +24,13 @@ Several Tavily providers for DSH exist. This one is built around a single idea:
 
 ## Install
 
-Requires Node `^22.19 || >=24`, and a harness that provides `@deepseek-ai/dsh-web`,
-`@deepseek-ai/dsh-credentials`, `@deepseek-ai/dsh-web-search-deepseek` and
-`@deepseek-ai/dsh-timeout` at `^0.1.5-rc.2` — all four are declared as peer dependencies. A peer
-*mismatch* is a warning, not a failure: pnpm 12 reports unmet peers and installs anyway, and what an
-older harness then gets is an ESM link error at load, because this plugin imports symbols those
-packages must already export. Keep the harness and the plugin on the same release line.
+Requires Node `^22.19 || >=24`, and a harness at DSH `0.3.0-rc.4` or later — the package
+declares `engines.dsh` — that provides `@deepseek-ai/dsh-web`, `@deepseek-ai/dsh-credentials`,
+`@deepseek-ai/dsh-web-search-deepseek` and `@deepseek-ai/dsh-timeout` at `^0.3.0-rc.4`: all four
+are declared as peer dependencies. A peer *mismatch* is a warning, not a failure: pnpm 12 reports
+unmet peers and installs anyway, and what an older harness then gets is an ESM link error at load,
+because this plugin imports symbols those packages must already export. Keep the harness and the
+plugin on the same release line.
 
 ### From npm (recommended)
 
@@ -49,10 +50,10 @@ dsh plugin --profile web add github:ShawnOY/dsh-tavily
 Either form installs the same package. It declares `dsh.bundle.patch`, so `dsh plugin add`
 registers it in the profile's `dsh.profile.bundles` and its shipped patch mounts the
 provider, pins the web seam's search to it, and switches off the DeepSeek search provider the
-base bundle ships. `web_search` is therefore Tavily-backed, and
-**Settings → Plugins → Plugin configuration** shows this plugin's card alone. Its **Search
-provider** select switches to the shipped DeepSeek backend without a restart. Nothing else to
-configure.
+base bundle ships. `web_search` is therefore Tavily-backed, and the Plugins page shows this
+plugin's configuration card alone: the bundle's page lists the `web-search-tavily` row with a
+**configure** control, and that control opens the card. Its **Search provider** select switches
+to the shipped DeepSeek backend without a restart. Nothing else to configure.
 
 Restart the harness afterwards: the base `hmr` row is disabled, so a newly added module
 is not hot-reloaded.
@@ -81,7 +82,7 @@ pnpm reusing the cached contents — the install reports success and nothing cha
 (`dsh plugin --profile web remove <name>` then `add <tarball>`), or bump the version so the spec
 differs. `--force` does not get past this.
 
-**After an update: restart the harness, then get a clean page load in the browser.** The settings
+**After an update: restart the harness, then get a clean page load in the browser.** The Plugins
 page is served with no cache headers, and it embeds the client-module manifest (which card the
 browser loads and from which revisioned URL). A browser — Safari in particular — may keep serving
 the pre-update page, whose bundle URLs the restarted harness answers with 404, so the card
@@ -159,14 +160,20 @@ refuses, this provider falls back to your key and tells you.
 | `language` | `auto` | Copy language for this plugin alone. `auto` follows the harness preference — see [Language](#language). |
 
 `provider`, `mode`, `keylessCooldownMinutes`, `language`, `searchDepth`, `maxResults`,
-`searchTimeoutMs`, `snippetChars`, `includeAnswer` and `baseURL` are also editable at runtime from
-**Settings → Plugins → Plugin configuration**, which also carries a **Test connection** button — see
-[Testing the connection](#testing-the-connection). This package ships a browser half that contributes the card for its
-`dsh-tavily` namespace — registering a namespace on the Host is not enough on its
-own, because that page renders only the namespaces a card claims. A change there takes effect on
-the next search, and the profile patch remains the base value a reset returns to. The remaining
-keys — `apiKey`, `apiKeyEnv`, `topic`, `days`, `includeDomains`, `excludeDomains` and
-`cacheTtlSeconds` — are file-only.
+`searchTimeoutMs`, `snippetChars`, `includeAnswer` and `baseURL` are also editable at runtime
+from the row-config card — the Plugins page's **configure** control on the `web-search-tavily`
+row — which also carries a **Test connection** button: see [Testing the
+connection](#testing-the-connection). Every field the schema declares is *volatile*, so the
+settings service projects it as a live wrapper: the card writes through the row's form, and a
+change there takes effect on the next search without a restart, while the profile patch remains
+the base value a reset returns to. The remaining keys — `apiKey`, `apiKeyEnv`, `topic`, `days`,
+`includeDomains`, `excludeDomains` and `cacheTtlSeconds` — are file-only.
+
+The card is a **row-config** contribution: it claims the `plugins.row.config` slot under the key
+`@0x427567/dsh-tavily#web-search-tavily` (package name `#` row id), and reads the row's values
+through the client `configForms` service. Note that this replaced the older `dsh-tavily`
+settings namespace this plugin used before DSH 0.3.0: values saved under that namespace are not
+carried over, so a profile upgrading from an older version sets its choices once more.
 
 ## Modes
 
@@ -263,8 +270,8 @@ so the operator does not have to map codes by hand.
 
 ## Switching providers
 
-**Settings → Plugins → Plugin configuration → Tavily web search** carries a **Search
-provider** select:
+The row-config card (Plugins page → this bundle → the `web-search-tavily` row → **configure**)
+carries a **Search provider** select:
 
 | Value | Backend | Cards on the page |
 | --- | --- | --- |
@@ -285,9 +292,9 @@ environment.
 
 ## Testing the connection
 
-**Settings → Plugins → Plugin configuration → Tavily web search → Test connection** calls the
-credential tiers and reports each one separately, so "the keyless tier still works" and "my key is
-valid" stop being the same unanswered question:
+The row-config card's **Test connection** button calls the credential tiers and reports each one
+separately, so "the keyless tier still works" and "my key is valid" stop being the same
+unanswered question:
 
 | Row | What a passing row means |
 | --- | --- |
@@ -296,7 +303,7 @@ valid" stop being the same unanswered question:
 
 The test uses the values currently on screen, saved or not, so a mode can be tried before it is
 saved. Editing **Search provider** or **Credential mode** clears a result, because it no longer
-describes what is selected; changing the language or the cooldown, or collapsing the card, does not.
+describes what is selected; changing the language or the cooldown does not.
 
 - A tier the mode never uses reads **Not tested** and is not called: `keyless-only` does not spend a
   keyed request, and `key-only` does not touch the keyless tier.
@@ -316,8 +323,8 @@ browser authentication, because it is registered on the `/api` bridge rather tha
 
 ## Tier status at a glance
 
-The card's header carries a line about the credential tiers, readable without expanding it — and,
-since 0.5.0, a second, quiet line with this instance's local usage count:
+The card carries a line about the credential tiers at its top — and, since 0.5.0, a second,
+quiet line with this instance's local usage count:
 
 | What it says | When |
 | --- | --- |
@@ -327,8 +334,8 @@ since 0.5.0, a second, quiet line with this instance's local usage count:
 | **Built-in backend: key configured** / **…no key configured** | The built-in backend is selected |
 
 Reading it costs nothing: it is a local read of this plugin's own state with **no upstream request**,
-so opening the settings page spends no keyless call and no credit. It is re-read when the card first
-renders, when you expand it, after a save, and after a test.
+so opening the card spends no keyless call and no credit. It is re-read when the card first
+renders, after a save, and after a test.
 
 **There is no "remaining quota" number.** Tavily publishes no keyless limit and offers no endpoint
 for one, so the tier line can only say whether the tier is cooling down. What the usage line adds
@@ -385,8 +392,8 @@ A few guards shape how this plugin talks to Tavily, all on by default:
   of the parameters are part of the cache key, so a changed parameter is a different entry, not a
   stale answer.
 - **Usage is counted locally.** The provider counts every search, cache hit, keyless refusal and
-  per-tier request since it started, and the settings card shows the count as a second, quiet line
-  in its header. It is pure local state: reading it costs no upstream request, and a restart
+  per-tier request since it started, and the card shows the count as a second, quiet line under
+  the tier status. It is pure local state: reading it costs no upstream request, and a restart
   resets it — the card's line says "since startup" on purpose.
 - **One search is one request — unless the 429 says to wait.** When Tavily answers `429` with a
   `Retry-After` header, this plugin waits that long (capped at 5 s, inside the search's own
@@ -418,8 +425,8 @@ A few guards shape how this plugin talks to Tavily, all on by default:
 
 ## Caveats
 
-- **The shipped DeepSeek search provider starts switched off, and its settings card stays
-  off.** The default selection is Tavily, so **Settings → Plugins** shows this plugin's card
+- **The shipped DeepSeek search provider starts switched off, and its configuration card
+  stays off.** The default selection is Tavily, so the Plugins page shows this plugin's card
   alone; picking `deepseek-official` runs that backend without bringing its card back. Its
   endpoint and model are not editable from the UI.
 - **Keyless has no account and no contract.** You accept no terms and hold the least
@@ -427,12 +434,12 @@ A few guards shape how this plugin talks to Tavily, all on by default:
   the wrong channel for anything sensitive — see
   [Tavily on keyless](https://www.tavily.com/blog/What-keyless-search-really-means-for-your-data).
   Set `mode: key-first` if you would rather always use your own account.
-- **The card covers `provider`, `language`, `mode` and the cooldown.** The remaining keys —
-  `apiKey`, `apiKeyEnv`, `baseURL`, `searchDepth`, `maxResults`, `searchTimeoutMs` and
-  `includeAnswer` — are set
-  in the profile patch or the settings document. The card's **API key** field writes the credential
-  store through the harness's own credentials facade — the same one its Models settings page uses —
-  and the store never hands the value back, so the field is write-only by construction.
+- **The card covers `provider`, `language`, `mode`, the cooldown, `searchDepth`, `maxResults`,
+  `searchTimeoutMs`, `snippetChars`, `includeAnswer` and `baseURL`.** The remaining keys —
+  `apiKey`, `apiKeyEnv`, `topic`, `days`, `includeDomains`, `excludeDomains` and `cacheTtlSeconds` —
+  are set in the profile patch or the settings document. The card's **API key** field writes the
+  credential store through the harness's own credentials facade — the same one its Models settings
+  page uses — and the store never hands the value back, so the field is write-only by construction.
 - **A failure now says what went wrong, not only which status came back.** A `429` reads as
   `rate limited`, a keyed `401`/`403` as `the key was rejected`, and a keyless one as
   `the keyless tier refused it` — the same words the card's test button uses, in the harness's
@@ -471,8 +478,10 @@ The offline assertions stub `fetch`; the live ones are opt-in. The plugin import
 example inside the profile that has the plugin installed.
 
 `test/client.test.mjs` stands up the `__ModuleLoader__` contract with a stub `require` and
-a stub context, so the browser half's wiring — the dictionaries it registers and the
-language pack it adds — is checked without a browser. It does not render the card.
+a stub context, so the browser half's wiring — the dictionaries it registers, the language
+pack it adds, and the card itself — is checked without a browser. The suite drives the card
+through a stub hook runtime: it mounts it, edits its fields, saves, probes and reads the
+tier-status line, all against stubbed remotes and `fetch`.
 
 `client.js` is the browser half. It is a prebuilt bundle in the shape the client module system
 serves — a `window.__ModuleLoader__.load` factory receiving the host's `require` — so it is served

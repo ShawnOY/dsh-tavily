@@ -46,31 +46,24 @@ globalThis.fetch = async (url, init) => {
 	return next();
 };
 
-/** Settings sections the stub provider captured, newest call last. */
-let sections = [];
-
 /** Fetch routes the stub provider registered on the connection bridge. */
 let routes = [];
 
 /** Build a provider wired to a stub context. */
 function provider({ key, config = {}, locale } = {}) {
 	const registered = [];
-	sections = [];
 	routes = [];
 	const ctx = {
 		web: { registerSearchProvider: (instance) => registered.push(instance) },
 		get: (name) => {
 			if (name === 'credentials' && key !== undefined) return { resolve: async () => ({ value: key }) };
-			// The Host reads the harness locale preference from the settings
-			// document; absent service or namespace means "no preference".
-			if (name === 'settings') return { get: (ns) => (ns === 'locale' && locale !== undefined ? { preference: locale } : undefined) };
+			// The Host reads the harness locale preference by describing the
+			// active plugin entries; an absent namespace means "no preference".
+			if (name === 'settings') return { describe: () => (locale !== undefined ? [{ ns: 'locale', value: { preference: locale } }] : []) };
 			return undefined;
 		},
 		logger: { warn: (message) => logs.push(String(message)) },
 		inject: (names, callback) => {
-			if (names.includes('settings')) {
-				callback({ settings: { installSection: (...args) => sections.push(args) } });
-			}
 			// The connection service owns the `/api` bridge; a deployment without
 			// it never fires this callback, which is the case the card degrades on.
 			if (names.includes('connection')) {
@@ -191,28 +184,30 @@ check('duplicates and empty URLs dropped', result.sources.length === 2, `(got ${
 check('RFC-1123 date becomes ISO-8601', result.sources[0].publishedAt === '2026-09-22T10:00:00.000Z', `(got ${result.sources[0].publishedAt})`);
 check('an unparseable date is omitted', result.sources[1].publishedAt === undefined);
 
-console.log('9. settings section');
+console.log('9. volatile Config fields');
 reset();
-const settingsProvider = provider({ key: 'tvly-k', config: { mode: 'key-first' } });
-check('exactly one section registered', sections.length === 1, `(got ${sections.length})`);
-const [owner, namespace, schema, entry, hooks] = sections[0];
-check('namespace is the plugin namespace', namespace === 'dsh-tavily', `(got ${namespace})`);
-check('the exported namespace matches', mod.SETTINGS_NAMESPACE === namespace);
-check('owner is the calling context', owner !== undefined);
-check('entry is the composition config', entry.mode === 'key-first');
-check('hooks expose setSource and onChange', typeof hooks.setSource === 'function' && typeof hooks.onChange === 'function');
-hooks.setSource(() => ({ apiKeyEnv: 'TAVILY_API_KEY', mode: 'keyless-only' }));
+check('the settings namespace export is gone', mod.SETTINGS_NAMESPACE === undefined);
+// A volatile field arrives as a live wrapper; the plugin reads it with `.get()`
+// on every search, so a settings edit reaches the next search without a remount.
+let modeCell = 'key-first';
+const settingsProvider = provider({ key: 'tvly-k', config: { mode: { get: () => modeCell }, cacheTtlSeconds: 0 } });
+queue = [() => new Response(okBody(), { status: 200 })];
+await settingsProvider.search({ query: 'q' });
+check('the wrapper field drives the first search', seen[0].headers.authorization === 'Bearer tvly-k' && seen[0].headers['x-tavily-access-mode'] === undefined, `(got ${JSON.stringify(seen[0].headers)})`);
+modeCell = 'keyless-only';
 reset();
 queue = [() => new Response(okBody(), { status: 200 })];
 await settingsProvider.search({ query: 'q' });
-check('a settings change drives the next search', seen[0].headers['x-tavily-access-mode'] === 'keyless' && seen[0].headers.authorization === undefined);
+check('a settings edit reaches the next search without a remount', seen[0].headers['x-tavily-access-mode'] === 'keyless' && seen[0].headers.authorization === undefined, `(got ${JSON.stringify(seen[0].headers)})`);
 
 console.log('10. Config schema');
+// Every field is volatile, so a constructed Config answers each read with a
+// live wrapper; the tests unwrap with `.get()`, the way the plugin does.
 const defaults = new mod.Config({ apiKeyEnv: 'TAVILY_API_KEY' });
-check('mode defaults to keyless-first', defaults.mode === 'keyless-first', `(got ${defaults.mode})`);
-check('cooldown defaults to 10 minutes', defaults.keylessCooldownMinutes === 10, `(got ${defaults.keylessCooldownMinutes})`);
-check('the cache defaults to a 5-minute TTL', defaults.cacheTtlSeconds === 300, `(got ${defaults.cacheTtlSeconds})`);
-check('a zero cache TTL is accepted (cache off)', new mod.Config({ cacheTtlSeconds: 0 }).cacheTtlSeconds === 0);
+check('mode defaults to keyless-first', defaults.mode.get() === 'keyless-first', `(got ${defaults.mode.get()})`);
+check('cooldown defaults to 10 minutes', defaults.keylessCooldownMinutes.get() === 10, `(got ${defaults.keylessCooldownMinutes.get()})`);
+check('the cache defaults to a 5-minute TTL', defaults.cacheTtlSeconds.get() === 300, `(got ${defaults.cacheTtlSeconds.get()})`);
+check('a zero cache TTL is accepted (cache off)', new mod.Config({ cacheTtlSeconds: 0 }).cacheTtlSeconds.get() === 0);
 check('a negative cache TTL is rejected', (() => {
 	try {
 		new mod.Config({ cacheTtlSeconds: -1 });
@@ -221,8 +216,8 @@ check('a negative cache TTL is rejected', (() => {
 		return true;
 	}
 })());
-check('the topic defaults to general', defaults.topic === 'general', `(got ${defaults.topic})`);
-check('news is a topic too', new mod.Config({ topic: 'news' }).topic === 'news');
+check('the topic defaults to general', defaults.topic.get() === 'general', `(got ${defaults.topic.get()})`);
+check('news is a topic too', new mod.Config({ topic: 'news' }).topic.get() === 'news');
 check('an unknown topic is rejected', (() => {
 	try {
 		new mod.Config({ topic: 'sports' });
@@ -231,7 +226,7 @@ check('an unknown topic is rejected', (() => {
 		return true;
 	}
 })());
-check('news days default to 3', defaults.days === 3, `(got ${defaults.days})`);
+check('news days default to 3', defaults.days.get() === 3, `(got ${defaults.days.get()})`);
 check('a zero-day news window is rejected', (() => {
 	try {
 		new mod.Config({ days: 0 });
@@ -240,8 +235,8 @@ check('a zero-day news window is rejected', (() => {
 		return true;
 	}
 })());
-check('the domain lists default to empty', Array.isArray(defaults.includeDomains) && defaults.includeDomains.length === 0 && Array.isArray(defaults.excludeDomains) && defaults.excludeDomains.length === 0);
-check('every documented mode is accepted', ['keyless-first', 'key-first', 'keyless-only', 'key-only'].every((mode) => new mod.Config({ mode }).mode === mode));
+check('the domain lists default to empty', Array.isArray(defaults.includeDomains.get()) && defaults.includeDomains.get().length === 0 && Array.isArray(defaults.excludeDomains.get()) && defaults.excludeDomains.get().length === 0);
+check('every documented mode is accepted', ['keyless-first', 'key-first', 'keyless-only', 'key-only'].every((mode) => new mod.Config({ mode }).mode.get() === mode));
 check('an unknown mode is rejected', (() => {
 	try {
 		new mod.Config({ mode: 'nonsense' });
@@ -250,8 +245,8 @@ check('an unknown mode is rejected', (() => {
 		return true;
 	}
 })());
-check('provider defaults to tavily', defaults.provider === 'tavily', `(got ${defaults.provider})`);
-check('the shipped provider id is accepted', new mod.Config({ provider: 'deepseek-official' }).provider === 'deepseek-official');
+check('provider defaults to tavily', defaults.provider.get() === 'tavily', `(got ${defaults.provider.get()})`);
+check('the shipped provider id is accepted', new mod.Config({ provider: 'deepseek-official' }).provider.get() === 'deepseek-official');
 check('an unknown provider is rejected', (() => {
 	try {
 		new mod.Config({ provider: 'nonsense' });
@@ -260,7 +255,7 @@ check('an unknown provider is rejected', (() => {
 		return true;
 	}
 })());
-check('a shell-style credential ref is accepted', new mod.Config({ apiKeyEnv: '_TAVILY_KEY_2' }).apiKeyEnv === '_TAVILY_KEY_2');
+check('a shell-style credential ref is accepted', new mod.Config({ apiKeyEnv: '_TAVILY_KEY_2' }).apiKeyEnv.get() === '_TAVILY_KEY_2');
 check('a credential ref outside the grammar is rejected', (() => {
 	try {
 		new mod.Config({ apiKeyEnv: 'env:FOO' });
@@ -361,8 +356,8 @@ queue = [() => new Response(okBody(), { status: 200 })];
 result = await chosenCooling.search({ query: 'q' });
 check('the cooldown notice follows the choice too', typeof result.content === 'string' && result.content.includes('冷卻中'), `(got ${JSON.stringify(result.content)})`);
 const languageDefaults = new mod.Config({ apiKeyEnv: 'TAVILY_API_KEY' });
-check('`language` defaults to auto', languageDefaults.language === 'auto', `(got ${languageDefaults.language})`);
-check('every documented language is accepted', ['auto', 'zh', 'zh-Hant', 'en'].every((value) => new mod.Config({ language: value }).language === value));
+check('`language` defaults to auto', languageDefaults.language.get() === 'auto', `(got ${languageDefaults.language.get()})`);
+check('every documented language is accepted', ['auto', 'zh', 'zh-Hant', 'en'].every((value) => new mod.Config({ language: value }).language.get() === value));
 check('an unknown language is rejected', (() => {
 	try {
 		new mod.Config({ language: 'ja' });
@@ -1041,9 +1036,10 @@ check('and the domain lists go too', JSON.stringify(seen[0].body.include_domains
 // A parameter change is a different cache entry, not a stale answer.
 reset();
 queue = [() => new Response(okBody(1), { status: 200 })];
-const topicCaching = provider({ key: 'tvly-k', config: { mode: 'keyless-only' } });
+let topicCell = 'general';
+const topicCaching = provider({ key: 'tvly-k', config: { mode: 'keyless-only', topic: { get: () => topicCell } } });
 await topicCaching.search({ query: 'same' });
-sections[0][4].setSource(() => ({ apiKeyEnv: 'TAVILY_API_KEY', mode: 'keyless-only', topic: 'news' }));
+topicCell = 'news';
 reset();
 queue = [() => new Response(okBody(1), { status: 200 })];
 await topicCaching.search({ query: 'same' });

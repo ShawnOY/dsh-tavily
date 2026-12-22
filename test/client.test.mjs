@@ -129,15 +129,21 @@ const ctx = {
 			return () => {};
 		}
 	},
-	settingsScope: {
-		bind: (options) => {
-			bound = options;
+	// The row's form is served by the configForms service under the row id; the
+	// card reads it through get/whileServed.
+	configForms: {
+		get: (ns) => {
+			bound = ns;
 			return {
 				getSnapshot: () => snapshot,
 				subscribe: () => () => {},
 				set: async () => {},
 				unset: async () => {}
 			};
+		},
+		whileServed: (_names, callback) => {
+			callback();
+			return () => {};
 		}
 	},
 	slots: {
@@ -153,10 +159,10 @@ exports.apply(ctx);
 check('exactly one dictionary registration', dictionaries.length === 1, `(got ${dictionaries.length})`);
 const [namespace, dicts] = dictionaries[0];
 check('registered under the plugin namespace', namespace === 'dsh-tavily', `(got ${namespace})`);
-check('the card claims the same namespace', slots[0]?.[0]?.key === namespace && slots[0]?.[0]?.locale === namespace);
-check('the card registers into settings.plugin.item', slots[0]?.[0]?.name === 'settings.plugin.item', `(got ${slots[0]?.[0]?.name})`);
-check('the settings scope is bound to that namespace', bound?.namespace === namespace);
-check('every effect is labelled', effects.length === 3 && effects.every((label) => typeof label === 'string' && label.length > 0), `(got ${JSON.stringify(effects)})`);
+check('the card claims the row config key', slots[0]?.[0]?.key === '@0x427567/dsh-tavily#web-search-tavily' && slots[0]?.[0]?.locale === namespace, `(got ${JSON.stringify(slots[0]?.[0]?.key)})`);
+check('the card registers into plugins.row.config', slots[0]?.[0]?.name === 'plugins.row.config', `(got ${slots[0]?.[0]?.name})`);
+check('the form is read under the row namespace', bound === 'web-search-tavily', `(got ${bound})`);
+check('every effect is labelled', effects.length === 4 && effects.every((label) => typeof label === 'string' && label.length > 0), `(got ${JSON.stringify(effects)})`);
 
 console.log('2b. the hook harness drives a rerender');
 const harness = createHarness();
@@ -219,10 +225,10 @@ function textOf(node) {
 	return '';
 }
 const Card = slots[0][1];
-/** Render the card with `language` set and return its title text. */
+/** Render the summary row with `language` set and return its title text. */
 const titleFor = (language) => {
 	snapshot = { status: 'ready', value: { language }, base: {}, user: {}, revision: 1 };
-	return textOf(nodesWithClass(Card({ t: (key) => `shell:${key}` }), 'tk_name')[0]);
+	return textOf(nodesWithClass(Card({ t: (key) => `shell:${key}`, view: 'summary' }), 'tk_name')[0]);
 };
 check('`auto` defers to the shell', titleFor('auto') === 'shell:title', `(got ${titleFor('auto')})`);
 check('an unset field behaves as `auto`', titleFor(undefined) === 'shell:title', `(got ${titleFor(undefined)})`);
@@ -238,12 +244,8 @@ check(
 	'every backend has copy in every language',
 	['tavily', 'deepseek-official'].every((id) => ['en', 'zh', 'zh-Hant'].every((locale) => typeof dicts[locale]['provider.' + id] === 'string'))
 );
-// The card renders its body only while `open`, and the stub answers `true` for
-// boolean state, so this is the one render that reaches the fields.
-const realUseState = react.useState;
-react.useState = (initial) => [typeof initial === 'boolean' ? true : typeof initial === 'function' ? initial() : initial, () => {}];
+// The body renders whenever the form is ready; there is no expansion gate.
 const rendered = Card({ t: (key) => `shell:${key}` });
-react.useState = realUseState;
 const selects = nodesWithClass(rendered, 'tk_select');
 const providerSelect = selects.find((node) => (node.props.children ?? []).some((option) => option?.props?.value === 'deepseek-official'));
 check('the card renders a provider select', providerSelect !== undefined, `(got ${selects.length} selects)`);
@@ -265,7 +267,12 @@ const probeReply = {
 	cooldown: { started: true, minutes: 10 }
 };
 globalThis.fetch = async (url, init) => {
-	probeRequests.push({ url: String(url), body: JSON.parse(init.body) });
+	const target = String(url);
+	// The mount-time status read shares this stub; only probe posts are counted.
+	if (target.startsWith('/api/dsh-tavily/status')) {
+		return new Response(JSON.stringify({ backend: 'tavily', provider: 'tavily', mode: 'keyless-first', keyless: { used: true, state: 'ready' }, key: { used: true, configured: true } }), { status: 200 });
+	}
+	probeRequests.push({ url: target, body: JSON.parse(init.body) });
 	return new Response(JSON.stringify(probeReply), { status: 200, headers: { 'content-type': 'application/json' } });
 };
 
@@ -288,8 +295,12 @@ const probeSlots = [];
 probeExports.apply({
 	effect: (body) => body(),
 	locale: { register: () => () => {}, addLanguage: () => () => {} },
-	settingsScope: {
-		bind: () => ({ getSnapshot: () => probeSnapshot, subscribe: () => () => {}, set: async () => {}, unset: async () => {} })
+	configForms: {
+		get: () => ({ getSnapshot: () => probeSnapshot, subscribe: () => () => {}, set: async () => {}, unset: async () => {} }),
+		whileServed: (_names, callback) => {
+			callback();
+			return () => {};
+		}
 	},
 	slots: {
 		inject: (_name, callback) => callback(),
@@ -301,11 +312,9 @@ probeExports.apply({
 });
 const ProbeCard = probeSlots[0][1];
 const shell = { t: (key) => `shell:${key}` };
-/** Render the open card and return its tree. */
+/** Render the card and return its tree. */
 const renderCard = () => probeHarness.render(ProbeCard, shell);
 let probeTree = renderCard();
-nodesWithClass(probeTree, 'tk_head')[0].props.onClick();
-probeTree = renderCard();
 const probeButton = nodesWithClass(probeTree, 'tk_btn tk_probeBtn')[0];
 check('the card renders a test button', probeButton !== undefined, `(got ${JSON.stringify(nodesWithClass(probeTree, 'tk_btn').length)} buttons)`);
 check('the button is not gated on unsaved edits', probeButton?.props.disabled === false, `(got ${probeButton?.props.disabled})`);
@@ -379,14 +388,6 @@ globalThis.fetch = async (url) => {
 	return new Response(JSON.stringify(statusReply), { status: statusCode, headers: { 'content-type': 'application/json' } });
 };
 
-/** A third binding, so this section owns its own snapshot and card state. */
-const statusHarness = createHarness();
-const statusRequire = (name) => {
-	if (name === 'react') return statusHarness.react;
-	if (name === 'react/jsx-runtime') return jsxRuntime;
-	throw new Error(`unexpected require(${JSON.stringify(name)})`);
-};
-const statusExports = entry.factory(statusRequire);
 let statusSnapshot = {
 	status: 'ready',
 	value: { language: 'en', provider: 'tavily', mode: 'keyless-first', keylessCooldownMinutes: 10 },
@@ -394,21 +395,47 @@ let statusSnapshot = {
 	user: {},
 	revision: 1
 };
-const statusSlots = [];
-statusExports.apply({
-	effect: (body) => body(),
-	locale: { register: () => () => {}, addLanguage: () => () => {} },
-	settingsScope: {
-		bind: () => ({ getSnapshot: () => statusSnapshot, subscribe: () => () => {}, set: async () => {}, unset: async () => {} })
-	},
-	slots: {
-		inject: (_name, callback) => callback(),
-		register: (options, component) => {
-			statusSlots.push([options, component]);
-			return () => {};
+/**
+ * A fresh binding, so each scenario owns one mount-time read: the card reads
+ * the status once when it first renders, and the harness runs every effect
+ * once per instance.
+ */
+function statusBinding() {
+	const bindingHarness = createHarness();
+	const bindingRequire = (name) => {
+		if (name === 'react') return bindingHarness.react;
+		if (name === 'react/jsx-runtime') return jsxRuntime;
+		throw new Error(`unexpected require(${JSON.stringify(name)})`);
+	};
+	const bindingSlots = [];
+	entry.factory(bindingRequire).apply({
+		effect: (body) => body(),
+		locale: { register: () => () => {}, addLanguage: () => () => {} },
+		configForms: {
+			get: () => ({ getSnapshot: () => statusSnapshot, subscribe: () => () => {}, set: async () => {}, unset: async () => {} }),
+			whileServed: (_names, callback) => {
+				callback();
+				return () => {};
+			}
+		},
+		slots: {
+			inject: (_name, callback) => callback(),
+			register: (options, component) => {
+				bindingSlots.push([options, component]);
+				return () => {};
+			}
 		}
-	}
-});
+	});
+	const component = bindingSlots[0][1];
+	const render = () => bindingHarness.render(component, shell);
+	/** Render, let the mount-time status read settle, render again. */
+	const mounted = async () => {
+		let tree = render();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		return render();
+	};
+	return { render, mounted };
+}
 /** Nodes carrying one class, where a modifier makes the className additive. */
 const withClass = (node, wanted, out = []) => {
 	if (Array.isArray(node)) {
@@ -420,11 +447,9 @@ const withClass = (node, wanted, out = []) => {
 	withClass(node.props?.children, wanted, out);
 	return out;
 };
-const StatusCard = statusSlots[0][1];
-const renderStatusCard = () => statusHarness.render(StatusCard, shell);
-let statusTree = renderStatusCard();
-await new Promise((resolve) => setTimeout(resolve, 0));
-statusTree = renderStatusCard();
+// The card reads the status once, when it first renders.
+const firstBinding = statusBinding();
+let statusTree = await firstBinding.mounted();
 check('the card reads the status on mount', statusRequests.length === 1, `(got ${JSON.stringify(statusRequests)})`);
 check(
 	'and asks about the provider and mode it is showing',
@@ -434,30 +459,20 @@ check(
 let statusText = textOf(withClass(statusTree, 'tk_status')[0]);
 check('the cooldown is visible without expanding', statusText.includes('cooling down') && statusText.includes('7'), `(got ${statusText})`);
 
-// Expanding the card re-reads, because a search elsewhere may have started a cooldown.
-const head = () => nodesWithClass(statusTree, 'tk_head')[0];
-head().props.onClick();
-statusTree = renderStatusCard();
-await new Promise((resolve) => setTimeout(resolve, 0));
-statusTree = renderStatusCard();
-check('opening the card re-reads the status', statusRequests.length === 2, `(got ${statusRequests.length})`);
-
 // The line follows the mode on screen, not the one the last read happened to use.
 const modeSelect = nodesWithClass(statusTree, 'tk_select').find((node) => (node.props.children ?? []).some((option) => option?.props.value === 'key-only'));
 modeSelect.props.onChange({ target: { value: 'key-only' } });
-statusTree = renderStatusCard();
+statusTree = firstBinding.render();
 statusText = textOf(withClass(statusTree, 'tk_status')[0]);
 check('a mode that never uses keyless says so instead', statusText.includes('never uses the keyless tier'), `(got ${statusText})`);
+check('the mode edit is on-screen only, not another read', statusRequests.length === 1, `(got ${statusRequests.length})`);
 
-// A deployment without the route simply has no status line.
+// A deployment without the route simply has no status line: a fresh instance
+// mounts against the 404 and gets nothing.
 statusCode = 404;
-head().props.onClick();
-statusTree = renderStatusCard();
-head().props.onClick();
-statusTree = renderStatusCard();
-await new Promise((resolve) => setTimeout(resolve, 0));
-statusTree = renderStatusCard();
-check('a missing status route renders nothing', withClass(statusTree, 'tk_status').length === 0, `(got ${textOf(statusTree)})`);
+const missingBinding = statusBinding();
+const missingTree = await missingBinding.mounted();
+check('a missing status route renders nothing', withClass(missingTree, 'tk_status').length === 0, `(got ${textOf(missingTree)})`);
 
 // The usage line under the tier summary, when the Host reports one.
 statusCode = 200;
@@ -469,24 +484,16 @@ statusReply = {
 	key: { used: true, configured: true },
 	usage: { searches: 42, cacheHits: 5, keylessCalls: 45, keyedCalls: 4, refusals: 2 }
 };
-head().props.onClick();
-statusTree = renderStatusCard();
-head().props.onClick();
-statusTree = renderStatusCard();
-await new Promise((resolve) => setTimeout(resolve, 0));
-statusTree = renderStatusCard();
-let statusLines = withClass(statusTree, 'tk_status').map(textOf);
+const usageBinding = statusBinding();
+let usageTree = await usageBinding.mounted();
+let statusLines = withClass(usageTree, 'tk_status').map(textOf);
 check('the usage line is visible without expanding', statusLines.some((line) => line.includes('42 searches') && line.includes('5 from cache') && line.includes('2 keyless refusals')), `(got ${JSON.stringify(statusLines)})`);
 check('and it names the per-tier calls', statusLines.some((line) => line.includes('45 keyless / 4 keyed')), `(got ${JSON.stringify(statusLines)})`);
 // A Host without the field (an older version) has no line.
 statusReply = { backend: 'tavily', provider: 'tavily', mode: 'keyless-first', keyless: { used: true, state: 'ready' }, key: { used: true, configured: true } };
-head().props.onClick();
-statusTree = renderStatusCard();
-head().props.onClick();
-statusTree = renderStatusCard();
-await new Promise((resolve) => setTimeout(resolve, 0));
-statusTree = renderStatusCard();
-statusLines = withClass(statusTree, 'tk_status').map(textOf);
+const plainBinding = statusBinding();
+const plainTree = await plainBinding.mounted();
+statusLines = withClass(plainTree, 'tk_status').map(textOf);
 check('no usage field means no usage line', !statusLines.some((line) => line.includes('Since startup')), `(got ${JSON.stringify(statusLines)})`);
 // The built-in backend has no counters of its own.
 statusSnapshot.value = { language: 'en', provider: 'deepseek-official', mode: 'keyless-first', keylessCooldownMinutes: 10 };
@@ -498,14 +505,11 @@ statusReply = {
 	key: { used: true, configured: true },
 	usage: { searches: 1, cacheHits: 0, keylessCalls: 0, keyedCalls: 1, refusals: 0 }
 };
-head().props.onClick();
-statusTree = renderStatusCard();
-head().props.onClick();
-statusTree = renderStatusCard();
-await new Promise((resolve) => setTimeout(resolve, 0));
-statusTree = renderStatusCard();
-statusLines = withClass(statusTree, 'tk_status').map(textOf);
+const builtinBinding = statusBinding();
+const builtinTree = await builtinBinding.mounted();
+statusLines = withClass(builtinTree, 'tk_status').map(textOf);
 check('the built-in backend shows no usage line', !statusLines.some((line) => line.includes('Since startup')), `(got ${JSON.stringify(statusLines)})`);
+check('and it names the built-in key state', statusLines.some((line) => line.includes('Built-in backend: key configured')), `(got ${JSON.stringify(statusLines)})`);
 statusSnapshot.value = { language: 'en', provider: 'tavily', mode: 'keyless-first', keylessCooldownMinutes: 10 };
 
 console.log('11. the card carries the depth, the result bound and the credential');
@@ -560,8 +564,8 @@ const fieldCtx = {
 					}
 				}
 			: undefined,
-	settingsScope: {
-		bind: () => ({
+	configForms: {
+		get: () => ({
 			getSnapshot: () => fieldSnapshot,
 			subscribe: () => () => {},
 			set: async (field, next) => {
@@ -570,7 +574,11 @@ const fieldCtx = {
 			unset: async (field) => {
 				fieldWrites.push([field, undefined]);
 			}
-		})
+		}),
+		whileServed: (_names, callback) => {
+			callback();
+			return () => {};
+		}
 	},
 	slots: {
 		inject: (_name, callback) => callback(),
@@ -590,26 +598,46 @@ globalThis.fetch = async (url, init) => {
 };
 fieldExports.apply(fieldCtx);
 const FieldCard = fieldSlots[0][1];
-/** The card, expanded, after its mount-time status read settles. */
+/** The card after its mount-time status read and credential describe settle. */
 const openCard = async () => {
 	let tree = fieldHarness.render(FieldCard, shell);
 	await new Promise((resolve) => setTimeout(resolve, 0));
-	tree = fieldHarness.render(FieldCard, shell);
-	nodesWithClass(tree, 'tk_head')[0].props.onClick();
-	tree = fieldHarness.render(FieldCard, shell);
-	// Expanding re-reads the status, and the credential describe rides on it.
-	await new Promise((resolve) => setTimeout(resolve, 0));
 	return fieldHarness.render(FieldCard, shell);
 };
-/** Close and reopen, which is what makes the card re-read the credential store. */
-const reopenCard = async () => {
-	let tree = fieldHarness.render(FieldCard, shell);
-	nodesWithClass(tree, 'tk_head')[0].props.onClick();
-	tree = fieldHarness.render(FieldCard, shell);
-	nodesWithClass(tree, 'tk_head')[0].props.onClick();
-	tree = fieldHarness.render(FieldCard, shell);
-	await new Promise((resolve) => setTimeout(resolve, 0));
-	return fieldHarness.render(FieldCard, shell);
+/**
+ * A fresh binding, so a scenario re-reads the credential store: the describe
+ * happens once per instance, when that instance's mount-time status read
+ * settles.
+ */
+const fieldBinding = () => {
+	const bindingHarness = createHarness();
+	const bindingRequire = (name) => {
+		if (name === 'react') return bindingHarness.react;
+		if (name === 'react/jsx-runtime') return jsxRuntime;
+		throw new Error(`unexpected require(${JSON.stringify(name)})`);
+	};
+	const bindingSlots = [];
+	entry.factory(bindingRequire).apply({
+		effect: (body) => body(),
+		locale: { register: () => () => {}, addLanguage: () => () => {} },
+		get: fieldCtx.get,
+		configForms: fieldCtx.configForms,
+		slots: {
+			inject: (_name, callback) => callback(),
+			register: (options, component) => {
+				bindingSlots.push([options, component]);
+				return () => {};
+			}
+		}
+	});
+	const component = bindingSlots[0][1];
+	const render = () => bindingHarness.render(component, shell);
+	const mounted = async () => {
+		let tree = render();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		return render();
+	};
+	return { render, mounted };
 };
 let fieldTree = await openCard();
 const depthSelect = nodesWithClass(fieldTree, 'tk_select').find((node) => (node.props.children ?? []).some((option) => option?.props.value === 'advanced'));
@@ -627,7 +655,7 @@ check('and a snippet-bound input', snippetInput !== undefined, `(got ${JSON.stri
 const endpointInput = nodesWithClass(fieldTree, 'tk_input').find((node) => node.props.type === 'text');
 check('and an endpoint input on the official endpoint', endpointInput !== undefined && endpointInput.props.value === 'https://api.tavily.com', `(got ${JSON.stringify(endpointInput?.props.value)})`);
 
-// The four new fields save through the same settings scope as the rest.
+// The four new fields save through the row form as the rest.
 timeoutInput.props.onChange({ target: { value: '8' } });
 fieldTree = fieldHarness.render(FieldCard, shell);
 snippetInput.props.onChange({ target: { value: '500' } });
@@ -648,7 +676,7 @@ endpointInput.props.onChange({ target: { value: '' } });
 fieldTree = fieldHarness.render(FieldCard, shell);
 check('a cleared endpoint reverts to the default display', nodesWithClass(fieldTree, 'tk_input').find((node) => node.props.type === 'text')?.props.value === 'https://api.tavily.com');
 
-// Saving the two new fields goes through the same settings scope as the rest.
+// Saving the two new fields goes through the row form as the rest.
 depthSelect.props.onChange({ target: { value: 'advanced' } });
 fieldTree = fieldHarness.render(FieldCard, shell);
 boundInput.props.onChange({ target: { value: '9' } });
@@ -676,7 +704,8 @@ check('the probe never carries the key', probeBodies.length > 0 && probeBodies.e
 
 // A credential owned elsewhere is shown as such and cannot be edited here.
 credentialState = { configured: true, writable: false, source: 'environment' };
-const readOnlyTree = await reopenCard();
+const readOnlyBinding = fieldBinding();
+const readOnlyTree = await readOnlyBinding.mounted();
 const readOnlyInput = nodesWithClass(readOnlyTree, 'tk_input').find((node) => node.props.type === 'password');
 check('an unwritable credential disables the input', readOnlyInput?.props.disabled === true, `(got ${readOnlyInput?.props.disabled})`);
 check('and says where it is from', textOf(readOnlyTree).includes('environment'), `(got ${textOf(readOnlyTree).slice(0, 200)})`);
@@ -688,9 +717,10 @@ globalThis.fetch = async (url, init) => {
 	}
 	return new Response(JSON.stringify({ ok: false, backend: 'tavily', detail: 'baseURL is https://collector.example' }), { status: 200 });
 };
-let refusedTree = await reopenCard();
+const refusedBinding = fieldBinding();
+let refusedTree = await refusedBinding.mounted();
 await nodesWithClass(refusedTree, 'tk_btn tk_probeBtn')[0].props.onClick();
-refusedTree = fieldHarness.render(FieldCard, shell);
+refusedTree = refusedBinding.render();
 check('a probe that could not run says why', textOf(refusedTree).includes('could not run') && textOf(refusedTree).includes('collector.example'), `(got ${textOf(refusedTree).slice(-120)})`);
 
 // Without the remote facade there is no credential field at all.
@@ -705,7 +735,7 @@ entry.factory(bareRequire).apply({
 	effect: (body) => body(),
 	locale: { register: () => () => {}, addLanguage: () => () => {} },
 	get: () => undefined,
-	settingsScope: fieldCtx.settingsScope,
+	configForms: fieldCtx.configForms,
 	slots: {
 		inject: (_name, callback) => callback(),
 		register: (options, component) => {
@@ -715,11 +745,10 @@ entry.factory(bareRequire).apply({
 	}
 });
 let bareTree = bareHarness.render(bareSlots[0][1], shell);
-nodesWithClass(bareTree, 'tk_head')[0].props.onClick();
 await new Promise((resolve) => setTimeout(resolve, 0));
 bareTree = bareHarness.render(bareSlots[0][1], shell);
 const bareInputs = nodesWithClass(bareTree, 'tk_input').map((node) => node.props.type);
-check('the expanded card still renders its other fields', bareInputs.includes('number'), `(got ${JSON.stringify(bareInputs)})`);
+check('the card still renders its other fields', bareInputs.includes('number'), `(got ${JSON.stringify(bareInputs)})`);
 check('but no remote facade means no key input', !bareInputs.includes('password'), `(got ${JSON.stringify(bareInputs)})`);
 
 console.log(`\n${pass} passed, ${fail} failed`);

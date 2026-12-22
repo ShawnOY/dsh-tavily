@@ -14,17 +14,21 @@
  * than happening silently. `key-first` inverts that, `keyless-only` never sends
  * the key, and `key-only` requires one.
  *
- * `mode` and the cooldown are also registered as a settings section, so they can
- * be changed from Settings → Plugins without editing the profile.
+ * `mode` and the cooldown are also editable from the row's own settings form:
+ * the settings service projects this package's `Config` schema under the row id
+ * (`web-search-tavily`), and every field is volatile, so an edit reaches the
+ * next search without remounting the plugin.
  *
  * Everything this module writes into a transcript — the fallback notice, the
  * cooldown warning, and its own error messages — is localized through
- * {@link MESSAGES}, following the harness locale preference the browser half of
- * `@deepseek-ai/dsh-client-locale` stores in the settings document. Simplified
- * Chinese (`zh`) and English are the languages the harness itself ships;
- * Traditional Chinese (`zh-Hant`) is a pack this package adds. The Host cannot
- * see the browser's own languages, so an unset or unshipped preference falls back
- * to {@link DEFAULT_NOTICE_LOCALE}.
+ * {@link MESSAGES}. A search follows the per-plugin `language` field when it
+ * names a language; otherwise the Host reads the harness locale preference
+ * best-effort from the settings service — once per plugin instance, because the
+ * service now describes plugin entries rather than serving arbitrary
+ * namespaces — and falls back to {@link DEFAULT_NOTICE_LOCALE} when that
+ * preference does not resolve. Simplified Chinese (`zh`) and English are the
+ * languages the harness itself ships; Traditional Chinese (`zh-Hant`) is a pack
+ * this package adds.
  *
  * @module @0x427567/dsh-tavily
  */
@@ -93,8 +97,6 @@ const MODE_KEY_FIRST = 'key-first';
 const MODE_KEYLESS_ONLY = 'keyless-only';
 /** Require a key; never use the keyless tier. */
 const MODE_KEY_ONLY = 'key-only';
-/** Settings namespace this plugin registers its configuration under. */
-const SETTINGS_NAMESPACE = 'dsh-tavily';
 /** Minutes a refused keyless tier is skipped before it is tried again. */
 const DEFAULT_KEYLESS_COOLDOWN_MINUTES = 10;
 /** Accepted `mode` values; the Config union and the probe body share this list. */
@@ -266,25 +268,43 @@ const MESSAGES = {
 	}
 };
 
+/**
+ * Mark one schema field volatile. The settings service projects a row's schema
+ * into a live form: a volatile field stays a live wrapper the plugin reads with
+ * `.get()` per search, so editing it needs no remount, while a non-volatile
+ * field would remount the row on every edit. The helper prefers the schema's
+ * own `volatile()` (schemastery 3.20+) and falls back to the generic metadata
+ * extra, so the package keeps loading on an older schemastery where the field
+ * simply is not live-editable.
+ *
+ * @param schema - the field schema to mark.
+ * @returns the marked schema.
+ */
+function volatileField(schema) {
+	if (typeof schema?.volatile === 'function') return schema.volatile();
+	if (typeof schema?.extra === 'function' && schema.meta?.volatile !== true) return schema.extra('volatile', true);
+	return schema;
+}
+
 const Config = z.object({
-	apiKey: z.string().role('secret'),
-	apiKeyEnv: z.string().role('credential-ref').pattern(CREDENTIAL_REF_PATTERN).default(DEFAULT_API_KEY_ENV),
-	baseURL: z.string().default(DEFAULT_BASE_URL),
-	searchDepth: z.string().default(DEFAULT_SEARCH_DEPTH),
-	maxResults: z.number().step(1).min(1).default(DEFAULT_MAX_RESULTS),
-	searchTimeoutMs: z.number().step(1).min(1000).default(DEFAULT_SEARCH_TIMEOUT_MS),
-	snippetChars: z.number().step(1).min(0).default(DEFAULT_SNIPPET_CHARS),
-	allowCustomBaseURL: z.boolean().default(false),
-	includeAnswer: z.boolean().default(false),
-	provider: z.union(PROVIDER_VALUES).default(TAVILY_PROVIDER_ID),
-	mode: z.union(MODE_VALUES).default(MODE_KEYLESS_FIRST),
-	keylessCooldownMinutes: z.number().step(1).min(0).default(DEFAULT_KEYLESS_COOLDOWN_MINUTES),
-	cacheTtlSeconds: z.number().step(1).min(0).default(DEFAULT_CACHE_TTL_SECONDS),
-	topic: z.union(TOPIC_VALUES).default(DEFAULT_TOPIC),
-	days: z.number().step(1).min(1).max(MAX_NEWS_DAYS).default(DEFAULT_NEWS_DAYS),
-	includeDomains: z.array(z.string().min(1)).default([]),
-	excludeDomains: z.array(z.string().min(1)).default([]),
-	language: z.union(LANGUAGE_VALUES).default(LANGUAGE_AUTO)
+	apiKey: volatileField(z.string().role('secret')),
+	apiKeyEnv: volatileField(z.string().role('credential-ref').pattern(CREDENTIAL_REF_PATTERN).default(DEFAULT_API_KEY_ENV)),
+	baseURL: volatileField(z.string().default(DEFAULT_BASE_URL)),
+	searchDepth: volatileField(z.string().default(DEFAULT_SEARCH_DEPTH)),
+	maxResults: volatileField(z.number().step(1).min(1).default(DEFAULT_MAX_RESULTS)),
+	searchTimeoutMs: volatileField(z.number().step(1).min(1000).default(DEFAULT_SEARCH_TIMEOUT_MS)),
+	snippetChars: volatileField(z.number().step(1).min(0).default(DEFAULT_SNIPPET_CHARS)),
+	allowCustomBaseURL: volatileField(z.boolean().default(false)),
+	includeAnswer: volatileField(z.boolean().default(false)),
+	provider: volatileField(z.union(PROVIDER_VALUES).default(TAVILY_PROVIDER_ID)),
+	mode: volatileField(z.union(MODE_VALUES).default(MODE_KEYLESS_FIRST)),
+	keylessCooldownMinutes: volatileField(z.number().step(1).min(0).default(DEFAULT_KEYLESS_COOLDOWN_MINUTES)),
+	cacheTtlSeconds: volatileField(z.number().step(1).min(0).default(DEFAULT_CACHE_TTL_SECONDS)),
+	topic: volatileField(z.union(TOPIC_VALUES).default(DEFAULT_TOPIC)),
+	days: volatileField(z.number().step(1).min(1).max(MAX_NEWS_DAYS).default(DEFAULT_NEWS_DAYS)),
+	includeDomains: volatileField(z.array(z.string().min(1)).default([])),
+	excludeDomains: volatileField(z.array(z.string().min(1)).default([])),
+	language: volatileField(z.union(LANGUAGE_VALUES).default(LANGUAGE_AUTO))
 });
 
 /**
@@ -307,15 +327,50 @@ function resolveNoticeLocale(preference) {
 	return NOTICE_LOCALES.find((locale) => locale.toLowerCase() === primary) ?? DEFAULT_NOTICE_LOCALE;
 }
 
+/** Per-plugin-instance memo of the harness locale preference, so a search never
+ * pays for a settings describe() more than once per instance. */
+const localePreferenceMemo = new WeakMap();
+
+/**
+ * The harness-wide language preference, read best-effort. The settings service
+ * now describes active plugin entries instead of serving arbitrary namespaces,
+ * and the preference the browser half of `@deepseek-ai/dsh-client-locale`
+ * stores is only listed when its namespace is such an entry; when it is not,
+ * or no settings service exists, the read answers `undefined` and the notices
+ * fall back. The read is memoized per plugin instance: a preference change is
+ * picked up after the next restart, while the per-plugin `language` field stays
+ * live for anyone who needs it immediately.
+ *
+ * @param ctx - plugin context whose optional settings service owns the document.
+ * @returns the raw `locale.preference` value, or `undefined`.
+ */
+function harnessLocalePreference(ctx) {
+	let memo = localePreferenceMemo.get(ctx);
+	if (memo !== undefined) return memo.preference;
+	let preference;
+	try {
+		const settings = ctx.get?.('settings');
+		if (settings !== undefined && settings !== null && typeof settings.describe === 'function') {
+			const descriptor = settings.describe().find((row) => row?.ns === LOCALE_SETTINGS_NAMESPACE);
+			const value = descriptor?.value;
+			if (value !== undefined && value !== null && typeof value[LOCALE_PREFERENCE_FIELD] === 'string') {
+				preference = value[LOCALE_PREFERENCE_FIELD];
+			}
+		}
+	} catch {
+		preference = undefined;
+	}
+	memo = { preference };
+	localePreferenceMemo.set(ctx, memo);
+	return preference;
+}
+
 /**
  * The language this Host's copy is written in: the per-plugin `language` field
  * when it names one, otherwise the harness locale preference when it names a
- * language this package ships, otherwise {@link DEFAULT_NOTICE_LOCALE}.
- *
- * That preference is the only locale signal a Host plugin can read — the
- * browser's own languages never leave the client. It is read per search, so a
- * language switch in Settings applies to the next one. An unknown tag (say
- * `ja`, which the client does not ship either) falls back rather than failing.
+ * language this package ships, otherwise {@link DEFAULT_NOTICE_LOCALE}. An
+ * unknown tag (say `ja`, which the client does not ship either) falls back
+ * rather than failing.
  *
  * @param ctx - plugin context whose optional settings service owns the document.
  * @param choice - the per-plugin `language` value; `auto` defers to the harness.
@@ -324,13 +379,7 @@ function resolveNoticeLocale(preference) {
 function activeLocale(ctx, choice) {
 	// A per-plugin choice is deliberate, so it wins over the harness-wide one.
 	if (typeof choice === 'string' && choice !== LANGUAGE_AUTO) return resolveNoticeLocale(choice);
-	let preference;
-	try {
-		preference = ctx.get?.('settings')?.get?.(LOCALE_SETTINGS_NAMESPACE)?.[LOCALE_PREFERENCE_FIELD];
-	} catch {
-		return DEFAULT_NOTICE_LOCALE;
-	}
-	return resolveNoticeLocale(preference);
+	return resolveNoticeLocale(harnessLocalePreference(ctx));
 }
 
 /** The copy table for one operation's snapshot. */
@@ -355,37 +404,50 @@ function credentialResolver(ctx, ref) {
 	};
 }
 
+/**
+ * One config field's current value. A volatile field arrives from the loader as
+ * a live wrapper whose `.get()` reads it; a plain value — a test fixture, or a
+ * field the schema does not mark volatile — is already the value itself.
+ *
+ * @param field - the raw config field.
+ * @returns the field's current value.
+ */
+function val(field) {
+	return typeof field?.get === 'function' ? field.get() : field;
+}
+
 /** Project one resolved config section into the options one search uses. */
 function resolveOptions(ctx, config) {
-	const apiKeyEnvName = config.apiKeyEnv ?? DEFAULT_API_KEY_ENV;
+	const apiKeyEnvName = val(config.apiKeyEnv) ?? DEFAULT_API_KEY_ENV;
 	// A name outside the credential grammar has no reference to resolve, so it is
 	// treated as "no key" rather than letting `resolveOptions` throw. The seam
 	// calls `available()` while selecting a provider, where a raw `TypeError`
 	// would escape the WebError taxonomy entirely; `Config` rejects the value up
 	// front, so this is a backstop, not the guard.
 	const apiKeyEnv = isCredentialRefName(apiKeyEnvName) ? credentialRef(apiKeyEnvName) : undefined;
-	const literalApiKey = config.apiKey !== undefined && config.apiKey.length > 0 ? config.apiKey : undefined;
+	const literal = val(config.apiKey);
+	const literalApiKey = literal !== undefined && literal.length > 0 ? literal : undefined;
 	return {
 		...(literalApiKey === undefined ? {} : { apiKey: literalApiKey }),
 		...(apiKeyEnv === undefined ? {} : { resolveApiKey: credentialResolver(ctx, apiKeyEnv) }),
 		apiKeyEnv,
 		apiKeyEnvName,
-		baseURL: config.baseURL ?? DEFAULT_BASE_URL,
-		searchDepth: config.searchDepth ?? DEFAULT_SEARCH_DEPTH,
-		maxResults: config.maxResults ?? DEFAULT_MAX_RESULTS,
-		searchTimeoutMs: config.searchTimeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS,
-		snippetChars: config.snippetChars ?? DEFAULT_SNIPPET_CHARS,
-		allowCustomBaseURL: config.allowCustomBaseURL === true,
-		includeAnswer: config.includeAnswer ?? false,
-		provider: config.provider ?? TAVILY_PROVIDER_ID,
-		mode: config.mode ?? MODE_KEYLESS_FIRST,
-		keylessCooldownMinutes: config.keylessCooldownMinutes ?? DEFAULT_KEYLESS_COOLDOWN_MINUTES,
-		cacheTtlSeconds: config.cacheTtlSeconds ?? DEFAULT_CACHE_TTL_SECONDS,
-		topic: config.topic ?? DEFAULT_TOPIC,
-		days: config.days ?? DEFAULT_NEWS_DAYS,
-		includeDomains: (config.includeDomains ?? []).filter((domain) => typeof domain === 'string' && domain.length > 0),
-		excludeDomains: (config.excludeDomains ?? []).filter((domain) => typeof domain === 'string' && domain.length > 0),
-		locale: activeLocale(ctx, config.language),
+		baseURL: val(config.baseURL) ?? DEFAULT_BASE_URL,
+		searchDepth: val(config.searchDepth) ?? DEFAULT_SEARCH_DEPTH,
+		maxResults: val(config.maxResults) ?? DEFAULT_MAX_RESULTS,
+		searchTimeoutMs: val(config.searchTimeoutMs) ?? DEFAULT_SEARCH_TIMEOUT_MS,
+		snippetChars: val(config.snippetChars) ?? DEFAULT_SNIPPET_CHARS,
+		allowCustomBaseURL: val(config.allowCustomBaseURL) === true,
+		includeAnswer: val(config.includeAnswer) ?? false,
+		provider: val(config.provider) ?? TAVILY_PROVIDER_ID,
+		mode: val(config.mode) ?? MODE_KEYLESS_FIRST,
+		keylessCooldownMinutes: val(config.keylessCooldownMinutes) ?? DEFAULT_KEYLESS_COOLDOWN_MINUTES,
+		cacheTtlSeconds: val(config.cacheTtlSeconds) ?? DEFAULT_CACHE_TTL_SECONDS,
+		topic: val(config.topic) ?? DEFAULT_TOPIC,
+		days: val(config.days) ?? DEFAULT_NEWS_DAYS,
+		includeDomains: (val(config.includeDomains) ?? []).filter((domain) => typeof domain === 'string' && domain.length > 0),
+		excludeDomains: (val(config.excludeDomains) ?? []).filter((domain) => typeof domain === 'string' && domain.length > 0),
+		locale: activeLocale(ctx, val(config.language)),
 		ctx
 	};
 }
@@ -796,19 +858,43 @@ function describeRefusal(payload) {
  * provider instance so a probe can read the credential and the endpoint without
  * spending the model turn a real search costs.
  *
- * @param ctx - plugin context whose credentials service resolves the key.
+ * The current provider options carry no key-resolver thunk: the credential is
+ * asked for per search through `authorize`. When the deployment exposes the
+ * DeepSeek auth service the request goes through it, which resolves the
+ * referenced key the way the shipped provider row resolves it; without that
+ * service the reference is resolved from the credentials store directly.
+ *
+ * @param ctx - plugin context whose auth and credentials services resolve the key.
  * @returns the options object the shipped provider's factory consumes.
  */
 function shippedBackendOptions(ctx) {
 	const ref = credentialRef(BUILTIN_API_KEY_ENV);
+	const baseURL = process.env[BUILTIN_BASE_URL_ENV] ?? DEEPSEEK_DEFAULT_BASE_URL;
 	return {
-		resolveApiKey: credentialResolver(ctx, ref),
 		apiKeyEnv: ref,
-		baseURL: process.env[BUILTIN_BASE_URL_ENV] ?? DEEPSEEK_DEFAULT_BASE_URL,
+		baseURL,
 		model: DEEPSEEK_DEFAULT_MODEL,
 		apiVersion: DEEPSEEK_DEFAULT_API_VERSION,
 		maxTokens: DEEPSEEK_DEFAULT_MAX_TOKENS,
-		maxUses: DEEPSEEK_DEFAULT_MAX_USES
+		maxUses: DEEPSEEK_DEFAULT_MAX_USES,
+		authorize: async (endpoint, signal) => {
+			const auth = ctx.get?.('deepseekAuth');
+			if (auth !== undefined && auth !== null && typeof auth.authorize === 'function') {
+				return auth.authorize(
+					{
+						consumer: name,
+						accepts: ['api-key'],
+						billing: 'api-key',
+						destination: { url: endpoint },
+						connections: { 'api-key': { baseURL, reference: ref } },
+						apiKeyHeaders: ['x-api-key', 'authorization']
+					},
+					signal
+				);
+			}
+			const value = await credentialResolver(ctx, ref)();
+			return value === undefined || value.length === 0 ? undefined : { kind: 'api-key', headers: { 'x-api-key': value } };
+		}
 	};
 }
 
@@ -829,10 +915,38 @@ function deepSeekBackend(ctx) {
 	return new DeepSeekSearchProvider(() => shippedBackendOptions(ctx));
 }
 
-/** The Tavily-backed search provider. */
-class TavilySearchProvider {
+/**
+ * Whether a resolved credential actually carries an API key to send. The
+ * authorize thunk answers `undefined` when nothing resolves; an authorization
+ * counts when one of the two key headers it carries has content.
+ *
+ * @param credential - the resolved credential, if any.
+ * @returns true when the credential carries a sendable API key.
+ */
+function hasApiKey(credential) {
+	if (credential === undefined || credential === null) return false;
+	const headers = credential.headers;
+	if (headers === undefined || headers === null) return false;
+	const value = headers['x-api-key'] ?? headers['authorization'];
+	return typeof value === 'string' && value.length > 0;
+}
+
+	/** The Tavily-backed search provider. */
+	class TavilySearchProvider {
 	resolveOptions;
 	id = TAVILY_PROVIDER_ID;
+	/** Picker title, in the languages this package writes its copy in. */
+	title = {
+		en: 'Tavily (this plugin)',
+		zh: 'Tavily（本插件）',
+		'zh-Hant': 'Tavily（本外掛）'
+	};
+	/** Picker description: what the backend answers and how the key is used. */
+	description = {
+		en: 'Web search through Tavily. Keyless first: your key is used only when the keyless tier refuses.',
+		zh: '通过 Tavily 搜索网页。免密钥优先：只有在免密钥服务拒绝时才会使用你的密钥。',
+		'zh-Hant': '透過 Tavily 搜尋網頁。免金鑰優先：只有在免金鑰服務拒絕時才會使用你的金鑰。'
+	};
 	/** Epoch ms until which a refused keyless tier is skipped. In-memory only. */
 	keylessRefusedUntil = 0;
 	/** The shipped backend to delegate to when the settings select it. */
@@ -1276,14 +1390,14 @@ class TavilySearchProvider {
 			report.rows.push({ tier: BUILTIN_PROVIDER_ID, state: 'error', code: 'bad_base' });
 			return report;
 		}
-		let key;
+		let credential;
 		try {
-			key = await shipped.resolveApiKey();
+			credential = await shipped.authorize(shipped.baseURL);
 		} catch (error) {
 			report.rows.push({ tier: BUILTIN_PROVIDER_ID, state: 'error', code: 'credential_failed', detail: String(error?.message ?? error) });
 			return report;
 		}
-		if (key === undefined || key.length === 0) {
+		if (!hasApiKey(credential)) {
 			report.rows.push({ tier: BUILTIN_PROVIDER_ID, state: 'missing', code: 'credential_missing' });
 			return report;
 		}
@@ -1357,7 +1471,8 @@ class TavilySearchProvider {
 
 	/**
 	 * The same report for the built-in backend. Its single credential resolves
-	 * from the store, so this still spends no model turn.
+	 * through the shipped backend's `authorize`, so this still spends no model
+	 * turn.
 	 *
 	 * @param options - the status option snapshot.
 	 * @returns the one-backend status report.
@@ -1365,8 +1480,8 @@ class TavilySearchProvider {
 	async shippedStatus(options) {
 		let configured = false;
 		try {
-			const key = await shippedBackendOptions(options.ctx).resolveApiKey();
-			configured = key !== undefined && key.length > 0;
+			const shipped = shippedBackendOptions(options.ctx);
+			configured = hasApiKey(await shipped.authorize(shipped.baseURL));
 		} catch {
 			// A credential read that fails is reported as "not configured"; the
 			// reason belongs on the probe's row, not on a status line.
@@ -1501,14 +1616,13 @@ async function probeResponse(provider, request) {
 }
 
 /**
- * Register the Tavily search provider with `ctx.web` — and, where a settings
- * provider exists, its configuration section, so `mode` and the cooldown are
- * editable from Settings → Plugins rather than only from the profile patch.
+ * Register the Tavily search provider with `ctx.web`.
  *
- * The section is installed through a scoped injection rather than a hard
- * dependency, so the provider still mounts in a composition without settings.
- * `current` starts as the composition entry and is swapped for the live settings
- * value, which is why every search resolves its options through it.
+ * The row's own `Config` is the settings section: the settings service projects
+ * it under the row id (`web-search-tavily`) and serves a live form, and every
+ * field is volatile, so the `config` this function receives stays the live
+ * section — each search resolves its options through `resolveOptions`, which
+ * reads the volatile fields, and a settings edit needs no remount.
  *
  * The card's test button reaches the Host through the `/api` bridge, which
  * already carries the Host/Origin fence and browser authentication. That bridge
@@ -1516,16 +1630,7 @@ async function probeResponse(provider, request) {
  * keeps the provider and loses only the button.
  */
 function apply(ctx, config) {
-	let current = () => config;
-	ctx.inject(['settings'], (settingsCtx) => {
-		settingsCtx.settings.installSection(ctx, SETTINGS_NAMESPACE, Config, config, {
-			setSource: (source) => {
-				current = source;
-			},
-			onChange: () => {}
-		});
-	});
-	const provider = new TavilySearchProvider(() => resolveOptions(ctx, current()), deepSeekBackend(ctx));
+	const provider = new TavilySearchProvider(() => resolveOptions(ctx, config), deepSeekBackend(ctx));
 	ctx.web.registerSearchProvider(provider);
 	ctx.inject(['connection'], (connectionCtx) => {
 		const connection = connectionCtx.get('connection');
@@ -1544,4 +1649,4 @@ function apply(ctx, config) {
 	});
 }
 
-export { Config, PROBE_PATH, STATUS_PATH, SETTINGS_NAMESPACE, TAVILY_PROVIDER_ID, TavilySearchProvider, apply, inject, name };
+export { Config, PROBE_PATH, STATUS_PATH, TAVILY_PROVIDER_ID, TavilySearchProvider, apply, inject, name };
